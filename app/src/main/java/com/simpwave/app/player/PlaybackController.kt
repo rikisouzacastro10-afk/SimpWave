@@ -1,0 +1,384 @@
+package com.simpwave.app.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.simpwave.app.data.repository.MusicRepository
+import com.simpwave.app.model.PlaybackState
+import com.simpwave.app.model.RepeatMode
+import com.simpwave.app.model.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+
+/**
+ * Connects the UI & ThemeEngine to SimpWavePlaybackService via Media3 MediaController.
+ */
+class PlaybackController(
+    private val context: Context,
+    private val repository: MusicRepository
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _state = MutableStateFlow(PlaybackState())
+    val state: StateFlow<PlaybackState> = _state.asStateFlow()
+
+    private var controller: MediaController? = null
+    private var positionTickerJob: Job? = null
+    private var sleepTimerJob: Job? = null
+
+    private val trackLookup: MutableMap<String, Track> = mutableMapOf()
+
+    init {
+        connectController()
+    }
+
+    private fun connectController() {
+        scope.launch {
+            val sessionToken = SessionToken(
+                context,
+                ComponentName(context, SimpWavePlaybackService::class.java)
+            )
+            val built = runCatching {
+                MediaController.Builder(context, sessionToken).buildAsync().await()
+            }.getOrNull() ?: return@launch
+
+            controller = built
+            built.addListener(playerListener)
+            syncStateFromPlayer(built)
+            startPositionTicker()
+        }
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            syncStateFromPlayer(player)
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val trackId = mediaItem?.mediaId ?: return
+            val track = trackLookup[trackId] ?: mediaItem.toTrackFallback()
+            scope.launch {
+                repository.recordPlayed(track)
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val rootCauseMsg = generateSequence<Throwable>(error) { it.cause }
+                .mapNotNull { it.message }
+                .joinToString(" | ")
+            val needsLogin = generateSequence<Throwable>(error) { it.cause }
+                .any { it is LoginRequiredIOException } ||
+                rootCauseMsg.contains("403") ||
+                rootCauseMsg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
+                rootCauseMsg.contains("login", ignoreCase = true)
+
+            _state.update {
+                it.copy(
+                    isBuffering = false,
+                    isResolvingStream = false,
+                    requiresGoogleLogin = needsLogin,
+                    errorMessage = if (needsLogin) {
+                        "YouTube solicitou login na conta Google para liberar este áudio."
+                    } else {
+                        error.cause?.message ?: error.message ?: "Erro na reprodução de áudio"
+                    }
+                )
+            }
+        }
+    }
+
+    private fun syncStateFromPlayer(player: Player) {
+        val mediaItems = (0 until player.mediaItemCount).map { idx ->
+            val item = player.getMediaItemAt(idx)
+            trackLookup[item.mediaId] ?: item.toTrackFallback()
+        }
+        val currentIdx = player.currentMediaItemIndex.takeIf { it in mediaItems.indices } ?: -1
+        val currentTrack = mediaItems.getOrNull(currentIdx)
+
+        val mappedRepeat = when (player.repeatMode) {
+            Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+            Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+            else -> RepeatMode.OFF
+        }
+
+        _state.update { prev ->
+            prev.copy(
+                currentTrack = currentTrack,
+                queue = mediaItems,
+                currentIndex = currentIdx,
+                isPlaying = player.isPlaying,
+                isBuffering = player.playbackState == Player.STATE_BUFFERING,
+                isResolvingStream = false,
+                positionMs = player.currentPosition.coerceAtLeast(0L),
+                durationMs = player.duration.takeIf { it > 0 }
+                    ?: ((currentTrack?.durationSeconds ?: 0L) * 1000L),
+                shuffleEnabled = player.shuffleModeEnabled,
+                repeatMode = mappedRepeat,
+                requiresGoogleLogin = if (player.isPlaying) false else prev.requiresGoogleLogin
+            )
+        }
+    }
+
+    private fun startPositionTicker() {
+        positionTickerJob?.cancel()
+        positionTickerJob = scope.launch {
+            while (isActive) {
+                controller?.let { player ->
+                    if (player.isPlaying) {
+                        _state.update {
+                            it.copy(
+                                positionMs = player.currentPosition.coerceAtLeast(0L),
+                                durationMs = player.duration.takeIf { d -> d > 0 } ?: it.durationMs
+                            )
+                        }
+                    }
+                }
+                delay(200L)
+            }
+        }
+    }
+
+    fun playTrack(track: Track, queue: List<Track> = listOf(track)) {
+        val targetQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
+        val startIndex = targetQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+
+        targetQueue.forEach { trackLookup[it.id] = it }
+        _state.update {
+            it.copy(
+                currentTrack = track,
+                queue = targetQueue,
+                currentIndex = startIndex,
+                isResolvingStream = true,
+                requiresGoogleLogin = false,
+                errorMessage = null
+            )
+        }
+
+        scope.launch {
+            val player = ensureController() ?: return@launch
+            val items = targetQueue.map { it.toMediaItem() }
+            player.setMediaItems(items, startIndex, 0L)
+            player.prepare()
+            player.play()
+            repository.recordPlayed(track)
+
+            if (targetQueue.size == 1) {
+                val upNext = repository.fetchUpNext(track.id)
+                if (upNext.isNotEmpty() && player.currentMediaItem?.mediaId == track.id) {
+                    upNext.forEach { trackLookup[it.id] = it }
+                    player.addMediaItems(upNext.map { it.toMediaItem() })
+                }
+            }
+        }
+    }
+
+    fun retryCurrentTrack() {
+        val current = _state.value.currentTrack ?: return
+        val queue = _state.value.queue.ifEmpty { listOf(current) }
+        playTrack(current, queue)
+    }
+
+    fun playNextInQueue(track: Track) {
+        trackLookup[track.id] = track
+        scope.launch {
+            val player = ensureController() ?: return@launch
+            if (player.mediaItemCount == 0) {
+                playTrack(track)
+            } else {
+                val insertAt = (player.currentMediaItemIndex + 1).coerceAtMost(player.mediaItemCount)
+                player.addMediaItem(insertAt, track.toMediaItem())
+            }
+        }
+    }
+
+    fun addToQueue(track: Track) {
+        trackLookup[track.id] = track
+        scope.launch {
+            val player = ensureController() ?: return@launch
+            if (player.mediaItemCount == 0) {
+                playTrack(track)
+            } else {
+                player.addMediaItem(track.toMediaItem())
+            }
+        }
+    }
+
+    fun skipToQueueIndex(index: Int) {
+        controller?.let { player ->
+            if (index in 0 until player.mediaItemCount) {
+                player.seekToDefaultPosition(index)
+                player.play()
+            }
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        controller?.let { player ->
+            if (index in 0 until player.mediaItemCount && index != player.currentMediaItemIndex) {
+                player.removeMediaItem(index)
+            }
+        }
+    }
+
+    fun togglePlayPause() {
+        controller?.let { player ->
+            if (player.isPlaying) {
+                player.pause()
+            } else {
+                if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
+                    player.prepare()
+                }
+                player.play()
+            }
+        }
+    }
+
+    fun skipToNext() {
+        controller?.let { player ->
+            if (player.hasNextMediaItem()) {
+                player.seekToNextMediaItem()
+                player.play()
+            }
+        }
+    }
+
+    fun skipToPrevious() {
+        controller?.let { player ->
+            if (player.currentPosition > 3_500L || !player.hasPreviousMediaItem()) {
+                player.seekTo(0L)
+            } else {
+                player.seekToPreviousMediaItem()
+                player.play()
+            }
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        controller?.seekTo(positionMs.coerceAtLeast(0L))
+        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+    }
+
+    fun toggleShuffle() {
+        controller?.let { player ->
+            player.shuffleModeEnabled = !player.shuffleModeEnabled
+        }
+    }
+
+    fun cycleRepeatMode() {
+        controller?.let { player ->
+            player.repeatMode = when (player.repeatMode) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
+        }
+    }
+
+    fun setSleepTimer(minutes: Int?) {
+        sleepTimerJob?.cancel()
+        if (minutes == null || minutes <= 0) {
+            _state.update { it.copy(sleepTimerRemainingMs = null) }
+            return
+        }
+        val totalMs = minutes * 60_000L
+        _state.update { it.copy(sleepTimerRemainingMs = totalMs) }
+        sleepTimerJob = scope.launch {
+            var remaining = totalMs
+            while (remaining > 0L && isActive) {
+                delay(1_000L)
+                remaining -= 1_000L
+                _state.update { it.copy(sleepTimerRemainingMs = remaining.coerceAtLeast(0L)) }
+            }
+            if (isActive) {
+                controller?.pause()
+                _state.update { it.copy(sleepTimerRemainingMs = null) }
+            }
+        }
+    }
+
+    fun dismissError() {
+        _state.update { it.copy(errorMessage = null) }
+    }
+
+    private suspend fun ensureController(): MediaController? {
+        controller?.let { return it }
+        val sessionToken = SessionToken(
+            context,
+            ComponentName(context, SimpWavePlaybackService::class.java)
+        )
+        return runCatching {
+            MediaController.Builder(context, sessionToken).buildAsync().await().also { built ->
+                controller = built
+                built.addListener(playerListener)
+                startPositionTicker()
+            }
+        }.getOrNull()
+    }
+
+    private fun Track.toMediaItem(): MediaItem {
+        val localFile = localFilePath?.let(::File)?.takeIf { it.exists() }
+        val uri = when {
+            localFile != null -> Uri.fromFile(localFile)
+            !streamUrl.isNullOrBlank() -> Uri.parse(streamUrl)
+            else -> Uri.parse("${SimpWavePlaybackService.RESOLVE_SCHEME_PREFIX}$id")
+        }
+
+        val extras = Bundle().apply {
+            putLong(EXTRA_DURATION_SEC, durationSeconds)
+            putBoolean(EXTRA_IS_DEMO, isDemo)
+            localFilePath?.let { putString(EXTRA_LOCAL_PATH, it) }
+        }
+
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(album)
+            .setArtworkUri(thumbnailUrl?.let(Uri::parse))
+            .setExtras(extras)
+            .build()
+
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    private fun MediaItem.toTrackFallback(): Track {
+        val extras = mediaMetadata.extras
+        return Track(
+            id = mediaId,
+            title = mediaMetadata.title?.toString().orEmpty().ifBlank { "Faixa" },
+            artist = mediaMetadata.artist?.toString().orEmpty().ifBlank { "Artista" },
+            album = mediaMetadata.albumTitle?.toString(),
+            durationSeconds = extras?.getLong(EXTRA_DURATION_SEC, 0L) ?: 0L,
+            thumbnailUrl = mediaMetadata.artworkUri?.toString(),
+            localFilePath = extras?.getString(EXTRA_LOCAL_PATH),
+            isDemo = extras?.getBoolean(EXTRA_IS_DEMO, false) ?: false
+        )
+    }
+
+    private companion object {
+        const val EXTRA_DURATION_SEC = "extra_duration_sec"
+        const val EXTRA_IS_DEMO = "extra_is_demo"
+        const val EXTRA_LOCAL_PATH = "extra_local_path"
+    }
+}

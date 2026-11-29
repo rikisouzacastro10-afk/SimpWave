@@ -160,6 +160,11 @@ class MusicRepository(
         return resolved
     }
 
+    /** Remove a URL expirada/403 para forçar uma nova cascata de clientes InnerTube. */
+    fun invalidateStreamCache(trackId: String) {
+        streamCache.remove(trackId)
+    }
+
     suspend fun downloadTrackForOffline(track: Track): Result<String> {
         val stream = resolvePlayableStream(track).getOrElse { return Result.failure(it) }
         return downloadManager.downloadTrack(track, stream.url)

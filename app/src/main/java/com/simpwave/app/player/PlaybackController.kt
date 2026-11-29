@@ -33,7 +33,8 @@ import java.io.File
  */
 class PlaybackController(
     private val context: Context,
-    private val repository: MusicRepository
+    private val repository: MusicRepository,
+    private val audioEffectsManager: AudioEffectsManager
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -43,6 +44,9 @@ class PlaybackController(
     private var controller: MediaController? = null
     private var positionTickerJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var volumeFadeJob: Job? = null
+    private var loadWatchdogJob: Job? = null
+    private val retriedTracks = mutableSetOf<String>()
 
     private val trackLookup: MutableMap<String, Track> = mutableMapOf()
 
@@ -78,9 +82,13 @@ class PlaybackController(
             scope.launch {
                 repository.recordPlayed(track)
             }
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                fadeVolume(from = 0f, to = 1f, durationMs = crossfadeMs())
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            loadWatchdogJob?.cancel()
             val rootCauseMsg = generateSequence<Throwable>(error) { it.cause }
                 .mapNotNull { it.message }
                 .joinToString(" | ")
@@ -90,6 +98,29 @@ class PlaybackController(
                 rootCauseMsg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
                 rootCauseMsg.contains("login", ignoreCase = true)
 
+            val failedTrack = _state.value.currentTrack
+
+            // Fallback automático único: invalida o cache e tenta o próximo cliente InnerTube.
+            if (!needsLogin && failedTrack != null && retriedTracks.add(failedTrack.id)) {
+                _state.update {
+                    it.copy(
+                        isBuffering = true,
+                        isResolvingStream = true,
+                        errorMessage = null
+                    )
+                }
+                scope.launch {
+                    repository.invalidateStreamCache(failedTrack.id)
+                    delay(350L)
+                    controller?.let { player ->
+                        player.prepare()
+                        player.play()
+                    }
+                    armLoadWatchdog(failedTrack.id)
+                }
+                return
+            }
+
             _state.update {
                 it.copy(
                     isBuffering = false,
@@ -98,7 +129,7 @@ class PlaybackController(
                     errorMessage = if (needsLogin) {
                         "YouTube solicitou login na conta Google para liberar este áudio."
                     } else {
-                        error.cause?.message ?: error.message ?: "Erro na reprodução de áudio"
+                        "Não foi possível carregar o áudio. Toque em tentar novamente."
                     }
                 )
             }
@@ -119,6 +150,11 @@ class PlaybackController(
             else -> RepeatMode.OFF
         }
 
+        if (player.isPlaying) {
+            loadWatchdogJob?.cancel()
+            currentTrack?.let { retriedTracks.remove(it.id) }
+        }
+
         _state.update { prev ->
             prev.copy(
                 currentTrack = currentTrack,
@@ -134,6 +170,78 @@ class PlaybackController(
                 repeatMode = mappedRepeat,
                 requiresGoogleLogin = if (player.isPlaying) false else prev.requiresGoogleLogin
             )
+        }
+    }
+
+    private fun crossfadeMs(): Long =
+        audioEffectsManager.fxState.value.crossfadeSeconds * 1_000L
+
+    /**
+     * Crossfade nativo sobre o Media3: rampa de volume antes/depois da troca de faixa.
+     */
+    private fun fadeVolume(from: Float, to: Float, durationMs: Long) {
+        if (durationMs <= 0L) {
+            controller?.volume = to
+            return
+        }
+        volumeFadeJob?.cancel()
+        volumeFadeJob = scope.launch {
+            val player = controller ?: return@launch
+            val steps = (durationMs / 40L).coerceIn(2L, 80L)
+            player.volume = from
+            for (i in 1..steps) {
+                player.volume = from + (to - from) * (i.toFloat() / steps.toFloat())
+                delay(40L)
+            }
+            player.volume = to
+        }
+    }
+
+    private fun transitionWithCrossfade(action: () -> Unit) {
+        val player = controller
+        val halfFade = crossfadeMs() / 2L
+        if (player == null || halfFade < 100L) {
+            action()
+            return
+        }
+        volumeFadeJob?.cancel()
+        volumeFadeJob = scope.launch {
+            val startVolume = player.volume
+            val steps = (halfFade / 40L).coerceIn(2L, 60L)
+            for (i in 1..steps) {
+                player.volume = startVolume * (1f - i.toFloat() / steps.toFloat())
+                delay(40L)
+            }
+            player.volume = 0f
+            action()
+            for (i in 1..steps) {
+                player.volume = i.toFloat() / steps.toFloat()
+                delay(40L)
+            }
+            player.volume = 1f
+        }
+    }
+
+    /**
+     * Watchdog: nunca deixa o player preso em "Carregando áudio..." para sempre.
+     */
+    private fun armLoadWatchdog(trackId: String) {
+        loadWatchdogJob?.cancel()
+        loadWatchdogJob = scope.launch {
+            delay(25_000L)
+            val pb = _state.value
+            if (pb.currentTrack?.id == trackId && !pb.isPlaying &&
+                (pb.isResolvingStream || pb.isBuffering)
+            ) {
+                _state.update {
+                    it.copy(
+                        isResolvingStream = false,
+                        isBuffering = false,
+                        errorMessage = "Tempo esgotado ao carregar o áudio. Verifique a conexão e tente novamente."
+                    )
+                }
+                runCatching { controller?.pause() }
+            }
         }
     }
 
@@ -161,6 +269,7 @@ class PlaybackController(
         val startIndex = targetQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
 
         targetQueue.forEach { trackLookup[it.id] = it }
+        retriedTracks.remove(track.id)
         _state.update {
             it.copy(
                 currentTrack = track,
@@ -171,11 +280,13 @@ class PlaybackController(
                 errorMessage = null
             )
         }
+        armLoadWatchdog(track.id)
 
         scope.launch {
             val player = ensureController() ?: return@launch
             val items = targetQueue.map { it.toMediaItem() }
             player.setMediaItems(items, startIndex, 0L)
+            player.volume = 1f
             player.prepare()
             player.play()
             repository.recordPlayed(track)
@@ -193,6 +304,8 @@ class PlaybackController(
     fun retryCurrentTrack() {
         val current = _state.value.currentTrack ?: return
         val queue = _state.value.queue.ifEmpty { listOf(current) }
+        retriedTracks.remove(current.id)
+        scope.launch { repository.invalidateStreamCache(current.id) }
         playTrack(current, queue)
     }
 
@@ -224,8 +337,11 @@ class PlaybackController(
     fun skipToQueueIndex(index: Int) {
         controller?.let { player ->
             if (index in 0 until player.mediaItemCount) {
-                player.seekToDefaultPosition(index)
-                player.play()
+                transitionWithCrossfade {
+                    player.seekToDefaultPosition(index)
+                    player.play()
+                }
+                _state.value.currentTrack?.let { armLoadWatchdog(it.id) }
             }
         }
     }
@@ -254,8 +370,11 @@ class PlaybackController(
     fun skipToNext() {
         controller?.let { player ->
             if (player.hasNextMediaItem()) {
-                player.seekToNextMediaItem()
-                player.play()
+                transitionWithCrossfade {
+                    player.seekToNextMediaItem()
+                    player.play()
+                }
+                _state.value.queue.getOrNull(_state.value.currentIndex + 1)?.let { armLoadWatchdog(it.id) }
             }
         }
     }
@@ -265,8 +384,11 @@ class PlaybackController(
             if (player.currentPosition > 3_500L || !player.hasPreviousMediaItem()) {
                 player.seekTo(0L)
             } else {
-                player.seekToPreviousMediaItem()
-                player.play()
+                transitionWithCrossfade {
+                    player.seekToPreviousMediaItem()
+                    player.play()
+                }
+                _state.value.queue.getOrNull(_state.value.currentIndex - 1)?.let { armLoadWatchdog(it.id) }
             }
         }
     }
@@ -274,6 +396,11 @@ class PlaybackController(
     fun seekTo(positionMs: Long) {
         controller?.seekTo(positionMs.coerceAtLeast(0L))
         _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+    }
+
+    /** Volume linear 0..1 usado pela Click Wheel dos iPods e sliders de hardware. */
+    fun setVolume(volume: Float) {
+        controller?.volume = volume.coerceIn(0f, 1f)
     }
 
     fun toggleShuffle() {

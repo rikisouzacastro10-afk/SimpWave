@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,9 +24,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -43,26 +46,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.simpwave.app.model.AppUiTheme
 import com.simpwave.app.model.AudioQuality
 import com.simpwave.app.model.Track
 import com.simpwave.app.model.UiCategory
 import com.simpwave.app.ui.components.ArtworkThumbnail
+import com.simpwave.app.ui.components.AudioFxCallbacks
+import com.simpwave.app.ui.components.AudioFxSheet
 import com.simpwave.app.ui.components.PlayerCallbacks
-import com.simpwave.app.ui.components.SyncedLyricsPanel
+import com.simpwave.app.ui.components.SpicyLyricsView
 import com.simpwave.app.ui.screens.players.IpodPlayerDispatcher
-import com.simpwave.app.ui.screens.players.MinimalistZenPlayer
+import com.simpwave.app.ui.screens.players.ModernPlayerDispatcher
 import com.simpwave.app.ui.screens.players.RetroPlayerDispatcher
-import com.simpwave.app.ui.screens.players.SimpMusicAmoledPlayer
-import com.simpwave.app.ui.screens.players.SpotifyAdaptivePlayer
 import com.simpwave.app.ui.theme.ThemeEngineState
 
 /**
- * Full-screen Now Playing dispatcher supporting all 23 distinct UIs with scale/morphing
- * AnimatedContent transitions, shared Queue/Lyrics bottom sheets, and Sleep Timer.
+ * Full-screen player: 45 estruturas distintas (8 iPod / 20 retrô / 17 modernas)
+ * com transição morph, botão global de minimizar, letras spicy e Audio FX nativo.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,7 +86,8 @@ fun NowPlayingScreen(
     onSetSleepTimer: (Int?) -> Unit,
     onAdjustLyricsOffset: (Long) -> Unit,
     onResetLyricsOffset: () -> Unit,
-    onOpenEqualizer: () -> Unit,
+    onSetVolume: (Float) -> Unit,
+    audioFxCallbacks: AudioFxCallbacks,
     onOpenGoogleLogin: () -> Unit
 ) {
     val pb = engineState.playback
@@ -91,6 +95,7 @@ fun NowPlayingScreen(
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
+    var showFxSheet by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
 
     val callbacks = remember(
@@ -104,10 +109,9 @@ fun NowPlayingScreen(
         onCycleRepeat,
         onToggleLike,
         onAddToPlaylist,
-        onOpenEqualizer,
-        onOpenGoogleLogin,
         onAdjustLyricsOffset,
-        onResetLyricsOffset
+        onResetLyricsOffset,
+        onSetVolume
     ) {
         PlayerCallbacks(
             onDismiss = onDismiss,
@@ -122,11 +126,12 @@ fun NowPlayingScreen(
             onAddToPlaylist = onAddToPlaylist,
             onOpenQueue = { showQueueSheet = true },
             onOpenLyrics = { showLyricsSheet = true },
-            onOpenEqualizer = onOpenEqualizer,
+            onOpenEqualizer = { showFxSheet = true },
             onOpenSleepTimer = { showSleepTimerDialog = true },
             onOpenGoogleLogin = onOpenGoogleLogin,
             onAdjustLyricsOffset = onAdjustLyricsOffset,
-            onResetLyricsOffset = onResetLyricsOffset
+            onResetLyricsOffset = onResetLyricsOffset,
+            onSetVolume = onSetVolume
         )
     }
 
@@ -135,30 +140,41 @@ fun NowPlayingScreen(
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
+            .background(Color.Black)
     ) {
-        // Distinct Morphing/Scale Transition between all 23 UIs without interrupting audio
+        // Nenhum fallback genérico: cada categoria usa seu dispatcher estrutural.
         AnimatedContent(
             targetState = engineState.selectedTheme,
             transitionSpec = {
-                (fadeIn(tween(340)) + scaleIn(initialScale = 0.90f, animationSpec = tween(360)))
-                    .togetherWith(fadeOut(tween(240)) + scaleOut(targetScale = 1.06f, animationSpec = tween(260)))
+                (fadeIn(tween(340)) + scaleIn(initialScale = 0.92f, animationSpec = tween(360)))
+                    .togetherWith(fadeOut(tween(240)) + scaleOut(targetScale = 1.05f, animationSpec = tween(260)))
             },
-            label = "uiThemeMorph"
+            label = "uiThemeMorph45"
         ) { activeTheme ->
-            when {
-                activeTheme == AppUiTheme.SIMPMUSIC_DARK_AMOLED ->
-                    SimpMusicAmoledPlayer(engineState, audioQuality, callbacks)
-                activeTheme == AppUiTheme.SPOTIFY_ADAPTIVE_STUDIO ->
-                    SpotifyAdaptivePlayer(engineState, callbacks)
-                activeTheme == AppUiTheme.MINIMALIST_ZEN ->
-                    MinimalistZenPlayer(engineState, callbacks)
-                activeTheme.category == UiCategory.RETRO ->
-                    RetroPlayerDispatcher(activeTheme, engineState, callbacks)
-                activeTheme.category == UiCategory.IPOD ->
-                    IpodPlayerDispatcher(activeTheme, engineState, callbacks)
-                else ->
-                    SimpMusicAmoledPlayer(engineState, audioQuality, callbacks)
+            when (activeTheme.category) {
+                UiCategory.IPOD -> IpodPlayerDispatcher(activeTheme, engineState, callbacks)
+                UiCategory.RETRO -> RetroPlayerDispatcher(activeTheme, engineState, callbacks)
+                UiCategory.MODERNO -> ModernPlayerDispatcher(activeTheme, engineState, callbacks)
             }
+        }
+
+        // Botão global de minimizar — sempre visível, independente do chrome do player.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = 4.dp, start = 6.dp)
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "Minimizar player",
+                tint = Color.White,
+                modifier = Modifier.size(28.dp)
+            )
         }
     }
 
@@ -167,17 +183,17 @@ fun NowPlayingScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.75f)
+                    .fillMaxHeight(0.86f)
                     .padding(horizontal = 12.dp)
-                    .padding(bottom = 20.dp)
+                    .padding(bottom = 18.dp)
             ) {
                 Text(
-                    text = "Letras Sincronizadas (LRCLIB)",
+                    text = "Letras Sincronizadas · Spicy",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                 )
-                SyncedLyricsPanel(
+                SpicyLyricsView(
                     lyricsState = engineState.lyricsState,
                     positionMs = pb.positionMs,
                     lyricsOffsetMs = engineState.lyricsOffsetMs,
@@ -185,10 +201,20 @@ fun NowPlayingScreen(
                     onSeekTo = onSeekTo,
                     onAdjustOffset = onAdjustLyricsOffset,
                     onResetOffset = onResetLyricsOffset,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth().weight(1f)
                 )
             }
         }
+    }
+
+    if (showFxSheet) {
+        AudioFxSheet(
+            state = engineState.audioFx,
+            liquidGlassLevel = engineState.liquidGlassLevel,
+            accent = engineState.artworkPalette.vibrant,
+            callbacks = audioFxCallbacks,
+            onDismiss = { showFxSheet = false }
+        )
     }
 
     if (showQueueSheet) {

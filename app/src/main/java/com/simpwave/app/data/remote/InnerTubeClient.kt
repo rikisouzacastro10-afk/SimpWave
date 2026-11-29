@@ -30,7 +30,7 @@ class LoginRequiredException(message: String) : Exception(message)
 /**
  * 100% InnerTube REST client (zero API Key required).
  * - Sends Cookie + SAPISIDHASH (when logged in via WebView) or visitorData (anonymous).
- * - Cascading player resolution: IOS (19.29.1) -> ANDROID_VR (1.56.21) -> ANDROID_MUSIC.
+ * - Cascading player resolution: ANDROID_VR (1.56.21) -> IOS (19.29.1) -> ANDROID_MUSIC.
  */
 class InnerTubeClient(
     private val httpClient: OkHttpClient,
@@ -137,15 +137,7 @@ class InnerTubeClient(
             runCatching {
                 val visitor = ensureVisitorData()
                 val attempts = listOf(
-                    PlayerAttempt(
-                        url = "$YTM_BASE_URL/player?prettyPrint=false",
-                        clientName = "IOS",
-                        clientVersion = "19.29.1",
-                        userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
-                        osName = "iPhone",
-                        osVersion = "17.5.1.21F90",
-                        clientIdHeader = "5"
-                    ),
+                    // 1º ANDROID_VR: retorna streamingData.adaptiveFormats com url direta
                     PlayerAttempt(
                         url = "$YTM_BASE_URL/player?prettyPrint=false",
                         clientName = "ANDROID_VR",
@@ -154,6 +146,16 @@ class InnerTubeClient(
                         osName = "Android",
                         osVersion = "12L",
                         clientIdHeader = "28"
+                    ),
+                    // 2º IOS: fallback com url direta e bitrate alto
+                    PlayerAttempt(
+                        url = "$YTM_BASE_URL/player?prettyPrint=false",
+                        clientName = "IOS",
+                        clientVersion = "19.29.1",
+                        userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)",
+                        osName = "iPhone",
+                        osVersion = "17.5.1.21F90",
+                        clientIdHeader = "5"
                     ),
                     PlayerAttempt(
                         url = "$YTM_BASE_URL/player?prettyPrint=false",
@@ -214,10 +216,15 @@ class InnerTubeClient(
                         val streamUrl = InnerTubeParser.selectBestAudioStream(root, quality)
                             ?: error("Stream indisponível em ${attempt.clientName}")
 
+                        val streamHeaders = authManager.buildAuthHeaders(ORIGIN_MUSIC).toMutableMap()
+                        // Repassa o MESMO visitorData usado no /player para o googlevideo.com
+                        visitor?.takeIf { it.isNotBlank() }?.let {
+                            streamHeaders["X-Goog-Visitor-Id"] = it
+                        }
                         ResolvedStream(
                             url = streamUrl,
                             userAgent = attempt.userAgent,
-                            headers = authManager.buildAuthHeaders(ORIGIN_MUSIC)
+                            headers = streamHeaders
                         )
                     }
                     if (result.isSuccess) {

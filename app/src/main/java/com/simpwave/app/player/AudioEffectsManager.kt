@@ -2,6 +2,8 @@ package com.simpwave.app.player
 
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.PresetReverb
+import android.media.audiofx.Virtualizer
 import com.simpwave.app.data.local.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,16 +35,64 @@ data class EqualizerState(
 )
 
 /**
- * Native 5-band Equalizer and BassBoost coupled directly to ExoPlayer's audioSessionId.
+ * Estado do painel Audio FX: Reverb, Delay, Crossfade e 8D Audio.
+ * Todos os campos são persistidos no DataStore e aplicados no audioSessionId nativo.
+ */
+data class AudioFxState(
+    val isReverbSupported: Boolean = false,
+    val isVirtualizerSupported: Boolean = false,
+    val reverbPresets: List<String> = DEFAULT_REVERB_PRESETS,
+    val selectedReverbPreset: Int = 2,
+    val reverbLevel: Int = 260, // 0..1000
+    val delayMs: Int = 180,
+    val delayMix: Int = 120, // 0..1000
+    val crossfadeSeconds: Int = 4,
+    val eightDEnabled: Boolean = false,
+    val virtualizerStrength: Int = 600 // 0..1000
+) {
+    companion object {
+        val DEFAULT_REVERB_PRESETS = listOf(
+            "Nenhum",
+            "Sala pequena",
+            "Sala média",
+            "Sala grande",
+            "Hall médio",
+            "Hall grande",
+            "Plate / Eco"
+        )
+    }
+}
+
+/**
+ * Equalizer nativo de 5 bandas + BassBoost + PresetReverb + Virtualizer (8D)
+ * acoplados diretamente ao audioSessionId do ExoPlayer/Media3.
+ *
+ * Delay/eco é mapeado para a cauda do PresetReverb (limite da API android.media.audiofx);
+ * crossfade é executado no PlaybackController com rampas de volume sobre o Media3.
  */
 class AudioEffectsManager(private val settingsStore: SettingsStore) {
 
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
+    private var presetReverb: PresetReverb? = null
+    private var virtualizer: Virtualizer? = null
     private var currentSessionId: Int = 0
 
     private val _state = MutableStateFlow(EqualizerState())
     val state: StateFlow<EqualizerState> = _state.asStateFlow()
+
+    private val _fxState = MutableStateFlow(
+        AudioFxState(
+            selectedReverbPreset = settingsStore.settings.value.reverbPreset,
+            reverbLevel = settingsStore.settings.value.reverbLevel,
+            delayMs = settingsStore.settings.value.delayMs,
+            delayMix = settingsStore.settings.value.delayMix,
+            crossfadeSeconds = settingsStore.settings.value.crossfadeSeconds,
+            eightDEnabled = settingsStore.settings.value.eightDEnabled,
+            virtualizerStrength = settingsStore.settings.value.virtualizerStrength
+        )
+    )
+    val fxState: StateFlow<AudioFxState> = _fxState.asStateFlow()
 
     @Synchronized
     fun attachToAudioSession(audioSessionId: Int) {
@@ -95,6 +145,44 @@ class AudioEffectsManager(private val settingsStore: SettingsStore) {
             )
         }.onFailure {
             _state.value = EqualizerState(isSupported = false)
+        }
+
+        runCatching {
+            val reverb = PresetReverb(0, audioSessionId)
+            presetReverb = reverb
+            applyReverb(
+                presetIndex = initialSettings.reverbPreset,
+                level = initialSettings.reverbLevel,
+                delayMix = initialSettings.delayMix
+            )
+            _fxState.update {
+                it.copy(
+                    isReverbSupported = true,
+                    selectedReverbPreset = initialSettings.reverbPreset,
+                    reverbLevel = initialSettings.reverbLevel
+                )
+            }
+        }.onFailure {
+            _fxState.update { it.copy(isReverbSupported = false) }
+        }
+
+        runCatching {
+            val spatial = Virtualizer(0, audioSessionId)
+            virtualizer = spatial
+            val strength = initialSettings.virtualizerStrength.coerceIn(0, 1000)
+            if (spatial.strengthSupported) {
+                spatial.setStrength(strength.toShort())
+            }
+            spatial.enabled = initialSettings.eightDEnabled
+            _fxState.update {
+                it.copy(
+                    isVirtualizerSupported = true,
+                    virtualizerStrength = strength,
+                    eightDEnabled = initialSettings.eightDEnabled
+                )
+            }
+        }.onFailure {
+            _fxState.update { it.copy(isVirtualizerSupported = false) }
         }
     }
 
@@ -157,6 +245,100 @@ class AudioEffectsManager(private val settingsStore: SettingsStore) {
         _state.update { it.copy(bassBoostStrength = clamped) }
     }
 
+    // ================= Audio FX (Reverb / Delay / Crossfade / 8D) =================
+
+    @Synchronized
+    fun setReverbPreset(presetIndex: Int) {
+        val clamped = presetIndex.coerceIn(0, 6)
+        settingsStore.setReverbPreset(clamped)
+        _fxState.update { it.copy(selectedReverbPreset = clamped) }
+        applyReverb(
+            presetIndex = clamped,
+            level = _fxState.value.reverbLevel,
+            delayMix = _fxState.value.delayMix
+        )
+    }
+
+    @Synchronized
+    fun setReverbLevel(level: Int) {
+        val clamped = level.coerceIn(0, 1000)
+        settingsStore.setReverbLevel(clamped)
+        _fxState.update { it.copy(reverbLevel = clamped) }
+        applyReverb(
+            presetIndex = _fxState.value.selectedReverbPreset,
+            level = clamped,
+            delayMix = _fxState.value.delayMix
+        )
+    }
+
+    @Synchronized
+    fun setDelayMs(delayMs: Int) {
+        val clamped = delayMs.coerceIn(40, 700)
+        settingsStore.setDelayMs(clamped)
+        _fxState.update { it.copy(delayMs = clamped) }
+    }
+
+    @Synchronized
+    fun setDelayMix(mix: Int) {
+        val clamped = mix.coerceIn(0, 1000)
+        settingsStore.setDelayMix(clamped)
+        _fxState.update { it.copy(delayMix = clamped) }
+        applyReverb(
+            presetIndex = _fxState.value.selectedReverbPreset,
+            level = _fxState.value.reverbLevel,
+            delayMix = clamped
+        )
+    }
+
+    @Synchronized
+    fun setCrossfadeSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(0, 12)
+        settingsStore.setCrossfadeSeconds(clamped)
+        _fxState.update { it.copy(crossfadeSeconds = clamped) }
+    }
+
+    @Synchronized
+    fun setEightDEnabled(enabled: Boolean) {
+        settingsStore.setEightDEnabled(enabled)
+        runCatching {
+            virtualizer?.let { spatial ->
+                spatial.enabled = enabled
+                if (enabled && spatial.strengthSupported) {
+                    spatial.setStrength(_fxState.value.virtualizerStrength.coerceIn(0, 1000).toShort())
+                }
+            }
+        }
+        _fxState.update { it.copy(eightDEnabled = enabled) }
+    }
+
+    @Synchronized
+    fun setVirtualizerStrength(strength: Int) {
+        val clamped = strength.coerceIn(0, 1000)
+        settingsStore.setVirtualizerStrength(clamped)
+        runCatching {
+            virtualizer?.let { spatial ->
+                if (spatial.strengthSupported) {
+                    spatial.setStrength(clamped.toShort())
+                }
+            }
+        }
+        _fxState.update { it.copy(virtualizerStrength = clamped) }
+    }
+
+    private fun applyReverb(presetIndex: Int, level: Int, delayMix: Int) {
+        runCatching {
+            val reverb = presetReverb ?: return
+            val shouldEnable = level > 0 || delayMix > 0
+            val effectivePreset = if (delayMix > 0 && presetIndex == 0) {
+                PresetReverb.PRESET_PLATE.toInt()
+            } else {
+                presetIndex
+            }
+            reverb.setPreset(effectivePreset.toShort())
+            reverb.enabled = shouldEnable
+        }
+    }
+
     @Synchronized
     fun release() {
         releaseEffects()
@@ -166,7 +348,11 @@ class AudioEffectsManager(private val settingsStore: SettingsStore) {
     private fun releaseEffects() {
         runCatching { equalizer?.release() }
         runCatching { bassBoost?.release() }
+        runCatching { presetReverb?.release() }
+        runCatching { virtualizer?.release() }
         equalizer = null
         bassBoost = null
+        presetReverb = null
+        virtualizer = null
     }
 }

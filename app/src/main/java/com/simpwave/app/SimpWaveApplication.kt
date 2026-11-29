@@ -130,7 +130,8 @@ class AppContainer(application: Application) {
 
     val playbackController: PlaybackController = PlaybackController(
         context = application,
-        repository = musicRepository
+        repository = musicRepository,
+        audioEffectsManager = audioEffectsManager
     )
 
     val paletteExtractor: PaletteExtractor = PaletteExtractor(

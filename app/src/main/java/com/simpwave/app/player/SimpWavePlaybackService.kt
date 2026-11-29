@@ -58,7 +58,9 @@ class SimpWavePlaybackService : MediaSessionService() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
-            .setUserAgent("com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)")
+            // ORDEM DE FALLBACK: ANDROID_VR (1º) -> IOS (2º). O User-Agent exato
+            // da tentativa vem em stream.userAgent e substitui este default.
+            .setUserAgent("com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip")
 
         val upstreamFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
 

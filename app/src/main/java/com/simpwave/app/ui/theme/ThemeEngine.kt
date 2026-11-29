@@ -9,6 +9,7 @@ import com.simpwave.app.model.LyricsResult
 import com.simpwave.app.model.PlaybackState
 import com.simpwave.app.model.Track
 import com.simpwave.app.player.AudioEffectsManager
+import com.simpwave.app.player.AudioFxState
 import com.simpwave.app.player.EqualizerState
 import com.simpwave.app.player.PlaybackController
 import kotlinx.coroutines.CoroutineScope
@@ -39,8 +40,10 @@ data class ThemeEngineState(
     val lyricsState: LyricsState = LyricsState(),
     val lyricsOffsetMs: Long = 0L,
     val artworkPalette: ArtworkPalette = ArtworkPalette(),
-    val selectedTheme: AppUiTheme = AppUiTheme.SIMPMUSIC_DARK_AMOLED,
+    val selectedTheme: AppUiTheme = AppUiTheme.SIMPMUSIC_FLOW,
     val equalizer: EqualizerState = EqualizerState(),
+    val audioFx: AudioFxState = AudioFxState(),
+    val liquidGlassLevel: LiquidGlassLevel = LiquidGlassLevel.HIGH,
     val likedTrackIds: Set<String> = emptySet(),
     val downloadProgress: Map<String, Float> = emptyMap()
 )
@@ -71,7 +74,8 @@ class ThemeEngine(
         settingsStore.settings,
         audioEffectsManager.state,
         repository.observeLikedTrackIds(),
-        repository.downloadProgress
+        repository.downloadProgress,
+        audioEffectsManager.fxState
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val playback = values[0] as PlaybackState
@@ -81,6 +85,7 @@ class ThemeEngine(
         val eq = values[4] as EqualizerState
         val likedIds = values[5] as Set<String>
         val downloads = values[6] as Map<String, Float>
+        val fx = values[7] as AudioFxState
 
         ThemeEngineState(
             playback = playback,
@@ -89,6 +94,8 @@ class ThemeEngine(
             artworkPalette = palette,
             selectedTheme = settings.selectedUiTheme,
             equalizer = eq,
+            audioFx = fx,
+            liquidGlassLevel = settings.liquidGlassLevel,
             likedTrackIds = likedIds,
             downloadProgress = downloads
         )
@@ -148,6 +155,7 @@ class ThemeEngine(
     fun skipToNext() = playbackController.skipToNext()
     fun skipToPrevious() = playbackController.skipToPrevious()
     fun seekTo(positionMs: Long) = playbackController.seekTo(positionMs)
+    fun setVolume(volume: Float) = playbackController.setVolume(volume)
     fun toggleShuffle() = playbackController.toggleShuffle()
     fun cycleRepeatMode() = playbackController.cycleRepeatMode()
     fun setSleepTimer(minutes: Int?) = playbackController.setSleepTimer(minutes)
@@ -160,6 +168,19 @@ class ThemeEngine(
     fun selectUiTheme(theme: AppUiTheme) {
         settingsStore.setSelectedUiTheme(theme)
     }
+
+    fun selectLiquidGlassLevel(level: LiquidGlassLevel) {
+        settingsStore.setLiquidGlassLevel(level)
+    }
+
+    // --- Audio FX (PresetReverb / Delay / Crossfade / 8D Virtualizer) ---
+    fun setReverbPreset(index: Int) = audioEffectsManager.setReverbPreset(index)
+    fun setReverbLevel(level: Int) = audioEffectsManager.setReverbLevel(level)
+    fun setDelayMs(delayMs: Int) = audioEffectsManager.setDelayMs(delayMs)
+    fun setDelayMix(mix: Int) = audioEffectsManager.setDelayMix(mix)
+    fun setCrossfadeSeconds(seconds: Int) = audioEffectsManager.setCrossfadeSeconds(seconds)
+    fun setEightDEnabled(enabled: Boolean) = audioEffectsManager.setEightDEnabled(enabled)
+    fun setVirtualizerStrength(strength: Int) = audioEffectsManager.setVirtualizerStrength(strength)
 
     fun adjustLyricsOffset(deltaMs: Long) {
         val current = settingsStore.settings.value.lyricsOffsetMs

@@ -324,8 +324,8 @@ fun AdaptiveMiniPlayerBar(
         0f
     }
 
-    val isPill = uiTheme == AppUiTheme.SIMPMUSIC_DARK_AMOLED
-    val isSpotify = uiTheme == AppUiTheme.SPOTIFY_ADAPTIVE_STUDIO
+    val isPill = uiTheme == AppUiTheme.SIMPMUSIC_FLOW
+    val isSpotify = uiTheme == AppUiTheme.EDITORIAL_BROADSHEET
 
     val shape = when {
         isPill -> RoundedCornerShape(50)
@@ -403,7 +403,7 @@ fun AdaptiveMiniPlayerBar(
                         tint = accent
                     )
                 }
-                if (!isSpotify || uiTheme != AppUiTheme.MINIMALIST_ZEN) {
+                if (uiTheme != AppUiTheme.ZEN_MINIMAL) {
                     IconButton(onClick = onNext) {
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,

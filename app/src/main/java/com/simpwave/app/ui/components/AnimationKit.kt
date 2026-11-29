@@ -73,7 +73,8 @@ data class PlayerCallbacks(
     val onOpenSleepTimer: () -> Unit,
     val onOpenGoogleLogin: () -> Unit,
     val onAdjustLyricsOffset: (Long) -> Unit,
-    val onResetLyricsOffset: () -> Unit
+    val onResetLyricsOffset: () -> Unit,
+    val onSetVolume: (Float) -> Unit = {}
 )
 
 data class AudioMotionState(

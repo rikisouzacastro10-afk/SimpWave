@@ -78,9 +78,9 @@ fun HomeScreen(
     onDownloadTrack: (Track) -> Unit,
     onRemoveDownload: (String) -> Unit
 ) {
-    val isAmoled = uiTheme == AppUiTheme.SIMPMUSIC_DARK_AMOLED
-    val isSpotify = uiTheme == AppUiTheme.SPOTIFY_ADAPTIVE_STUDIO
-    val isZen = uiTheme == AppUiTheme.MINIMALIST_ZEN
+    val isAmoled = uiTheme == AppUiTheme.SIMPMUSIC_FLOW
+    val isSpotify = uiTheme == AppUiTheme.EDITORIAL_BROADSHEET
+    val isZen = uiTheme == AppUiTheme.ZEN_MINIMAL
 
     val bgColor = when {
         isAmoled -> Color.Black

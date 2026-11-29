@@ -194,36 +194,68 @@ object InnerTubeParser {
         }
     }
 
+    /**
+     * Seleciona audio/mp4 (AAC) ou audio/webm (Opus) de MAIOR bitrate.
+     * Prioriza formatos com `url` direta (ANDROID_VR / IOS) e também aceita
+     * `signatureCipher`/`cipher` quando o parâmetro `url` já vem resolvido.
+     */
     fun selectBestAudioStream(playerRoot: JsonObject, quality: AudioQuality): String? {
         val streamingData = playerRoot.obj("streamingData") ?: return null
         val adaptiveFormats = streamingData.arr("adaptiveFormats")
             ?.mapNotNull { it.asObj() }
             .orEmpty()
 
-        val audioFormats = adaptiveFormats.filter { fmt ->
-            val mime = fmt.str("mimeType").orEmpty()
-            val url = fmt.str("url")
-            mime.startsWith("audio/", ignoreCase = true) && !url.isNullOrBlank()
+        data class AudioCandidate(val url: String, val bitrate: Long, val isMp4: Boolean)
+
+        val audioFormats = adaptiveFormats.mapNotNull { fmt ->
+            val mime = fmt.str("mimeType").orEmpty().lowercase()
+            val isSupported = mime.startsWith("audio/mp4") || mime.startsWith("audio/webm")
+            if (!isSupported) return@mapNotNull null
+            val url = resolveFormatUrl(fmt) ?: return@mapNotNull null
+            AudioCandidate(
+                url = url,
+                bitrate = fmt.lng("bitrate") ?: 0L,
+                isMp4 = mime.startsWith("audio/mp4")
+            )
         }
 
         if (audioFormats.isNotEmpty()) {
             val targetBps = quality.maxBitrateKbps * 1000L
-            // Prefer AAC (mp4a) or Opus (webm) — both supported natively by ExoPlayer
-            val underCap = audioFormats.filter { (it.lng("bitrate") ?: 0L) <= targetBps }
-            val chosen = if (underCap.isNotEmpty()) {
-                underCap.maxByOrNull { it.lng("bitrate") ?: 0L }
-            } else {
-                audioFormats.minByOrNull { it.lng("bitrate") ?: Long.MAX_VALUE }
-            }
-            chosen?.str("url")?.let { return it }
+            val underCap = audioFormats.filter { it.bitrate <= targetBps }
+            // Maior bitrate sob o limite escolhido; se nada couber, o maior disponível.
+            val pool = if (underCap.isNotEmpty()) underCap else audioFormats
+            val chosen = pool.maxWithOrNull(
+                compareBy<AudioCandidate> { it.bitrate }.thenBy { if (it.isMp4) 1 else 0 }
+            )
+            chosen?.url?.let { return it }
         }
 
-        // Fallback to muxed formats if adaptive audio URLs are absent
+        // Fallback: formatos muxed com url direta (contêm áudio e vídeo)
         val muxed = streamingData.arr("formats")
             ?.mapNotNull { it.asObj() }
-            ?.firstOrNull { !it.str("url").isNullOrBlank() }
-        return muxed?.str("url")
+            ?.mapNotNull { fmt ->
+                resolveFormatUrl(fmt)?.let { it to (fmt.lng("bitrate") ?: 0L) }
+            }
+            ?.maxByOrNull { it.second }
+        return muxed?.first
     }
+
+    private fun resolveFormatUrl(format: JsonObject): String? {
+        format.str("url")?.takeIf { it.isNotBlank() }?.let { return unescapeUrl(it) }
+
+        val cipher = format.str("signatureCipher") ?: format.str("cipher") ?: return null
+        val encodedUrl = cipher.split("&")
+            .firstOrNull { it.startsWith("url=") }
+            ?.substringAfter("url=")
+            ?: return null
+        val decoded = runCatching {
+            java.net.URLDecoder.decode(encodedUrl, "UTF-8")
+        }.getOrNull() ?: encodedUrl
+        return decoded.takeIf { it.startsWith("http") }?.let(::unescapeUrl)
+    }
+
+    private fun unescapeUrl(url: String): String =
+        url.replace("&amp;", "&").replace("\\u0026", "&")
 
     private fun parseResponsiveListItemTrack(item: JsonObject): Track? {
         val videoId = item.obj("playlistItemData")?.str("videoId")

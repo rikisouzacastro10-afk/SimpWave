@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.simpwave.app.model.AppUiTheme
 import com.simpwave.app.model.AudioQuality
+import com.simpwave.app.ui.theme.LiquidGlassLevel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,10 +34,18 @@ data class UserSettings(
     val googleCookie: String = "",
     val googleVisitorData: String = "",
     val googleAccountName: String = "",
-    val selectedUiTheme: AppUiTheme = AppUiTheme.SIMPMUSIC_DARK_AMOLED,
+    val selectedUiTheme: AppUiTheme = AppUiTheme.SIMPMUSIC_FLOW,
     val lyricsOffsetMs: Long = 0L,
     val equalizerEnabled: Boolean = false,
-    val bassBoostStrength: Int = 0
+    val bassBoostStrength: Int = 0,
+    val liquidGlassLevel: LiquidGlassLevel = LiquidGlassLevel.HIGH,
+    val reverbPreset: Int = 2,
+    val reverbLevel: Int = 260,
+    val delayMs: Int = 180,
+    val delayMix: Int = 120,
+    val crossfadeSeconds: Int = 4,
+    val eightDEnabled: Boolean = false,
+    val virtualizerStrength: Int = 600
 ) {
     val isGoogleLoggedIn: Boolean
         get() = googleCookie.isNotBlank()
@@ -58,7 +67,11 @@ class SettingsStore(private val context: Context) {
 
             val uiTheme = prefs[KEY_UI_THEME]?.let { id ->
                 AppUiTheme.entries.firstOrNull { it.id == id }
-            } ?: AppUiTheme.SIMPMUSIC_DARK_AMOLED
+            } ?: AppUiTheme.SIMPMUSIC_FLOW
+
+            val glassLevel = prefs[KEY_LIQUID_GLASS]?.let { name ->
+                runCatching { LiquidGlassLevel.valueOf(name) }.getOrNull()
+            } ?: LiquidGlassLevel.HIGH
 
             UserSettings(
                 amoledBlack = prefs[KEY_AMOLED_BLACK] ?: true,
@@ -74,7 +87,15 @@ class SettingsStore(private val context: Context) {
                 selectedUiTheme = uiTheme,
                 lyricsOffsetMs = prefs[KEY_LYRICS_OFFSET_MS] ?: 0L,
                 equalizerEnabled = prefs[KEY_EQ_ENABLED] ?: false,
-                bassBoostStrength = prefs[KEY_BASS_BOOST] ?: 0
+                bassBoostStrength = prefs[KEY_BASS_BOOST] ?: 0,
+                liquidGlassLevel = glassLevel,
+                reverbPreset = prefs[KEY_REVERB_PRESET] ?: 2,
+                reverbLevel = prefs[KEY_REVERB_LEVEL] ?: 260,
+                delayMs = prefs[KEY_DELAY_MS] ?: 180,
+                delayMix = prefs[KEY_DELAY_MIX] ?: 120,
+                crossfadeSeconds = prefs[KEY_CROSSFADE_SECONDS] ?: 4,
+                eightDEnabled = prefs[KEY_EIGHT_D] ?: false,
+                virtualizerStrength = prefs[KEY_VIRTUALIZER] ?: 600
             )
         }
         .stateIn(scope, SharingStarted.Eagerly, UserSettings())
@@ -90,6 +111,14 @@ class SettingsStore(private val context: Context) {
     fun setLyricsOffsetMs(offsetMs: Long) = updatePref(KEY_LYRICS_OFFSET_MS, offsetMs)
     fun setEqualizerEnabled(enabled: Boolean) = updatePref(KEY_EQ_ENABLED, enabled)
     fun setBassBoostStrength(strength: Int) = updatePref(KEY_BASS_BOOST, strength)
+    fun setLiquidGlassLevel(level: LiquidGlassLevel) = updatePref(KEY_LIQUID_GLASS, level.name)
+    fun setReverbPreset(preset: Int) = updatePref(KEY_REVERB_PRESET, preset)
+    fun setReverbLevel(level: Int) = updatePref(KEY_REVERB_LEVEL, level)
+    fun setDelayMs(ms: Int) = updatePref(KEY_DELAY_MS, ms)
+    fun setDelayMix(mix: Int) = updatePref(KEY_DELAY_MIX, mix)
+    fun setCrossfadeSeconds(seconds: Int) = updatePref(KEY_CROSSFADE_SECONDS, seconds)
+    fun setEightDEnabled(enabled: Boolean) = updatePref(KEY_EIGHT_D, enabled)
+    fun setVirtualizerStrength(strength: Int) = updatePref(KEY_VIRTUALIZER, strength)
 
     fun saveGoogleWebSession(
         cookie: String,
@@ -142,5 +171,13 @@ class SettingsStore(private val context: Context) {
         val KEY_LYRICS_OFFSET_MS = longPreferencesKey("lyrics_offset_ms")
         val KEY_EQ_ENABLED = booleanPreferencesKey("equalizer_enabled")
         val KEY_BASS_BOOST = intPreferencesKey("bass_boost_strength")
+        val KEY_LIQUID_GLASS = stringPreferencesKey("liquid_glass_level")
+        val KEY_REVERB_PRESET = intPreferencesKey("reverb_preset")
+        val KEY_REVERB_LEVEL = intPreferencesKey("reverb_level")
+        val KEY_DELAY_MS = intPreferencesKey("delay_ms")
+        val KEY_DELAY_MIX = intPreferencesKey("delay_mix")
+        val KEY_CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
+        val KEY_EIGHT_D = booleanPreferencesKey("eight_d_enabled")
+        val KEY_VIRTUALIZER = intPreferencesKey("virtualizer_strength")
     }
 }

@@ -29,9 +29,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.Cpu
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Moon
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -531,9 +531,9 @@ private fun IpodDevice(
                             callbacks = callbacks,
                             showArtworkGlow = showArtworkGlow,
                             onMenu = { if (screen == IpodScreen.NOW_PLAYING) pop() else pop() },
-                            onPrev = callbacks::onPrevious,
-                            onNext = callbacks::onNext,
-                            onPlayPause = callbacks::onTogglePlayPause,
+                            onPrev = callbacks.onPrevious,
+                            onNext = callbacks.onNext,
+                            onPlayPause = callbacks.onTogglePlayPause,
                             onSelect = ::activateSelected,
                             onWheelStep = ::rotateStep,
                             onMenuIndex = { menuIndex = it }
@@ -554,9 +554,9 @@ private fun IpodDevice(
                         callbacks = callbacks,
                         showArtworkGlow = showArtworkGlow,
                         onMenu = { if (screen == IpodScreen.NOW_PLAYING) pop() else pop() },
-                        onPrev = callbacks::onPrevious,
-                        onNext = callbacks::onNext,
-                        onPlayPause = callbacks::onTogglePlayPause,
+                        onPrev = callbacks.onPrevious,
+                        onNext = callbacks.onNext,
+                        onPlayPause = callbacks.onTogglePlayPause,
                         onSelect = ::activateSelected,
                         onWheelStep = ::rotateStep,
                         onMenuIndex = { menuIndex = it }
@@ -677,7 +677,7 @@ private fun IpodStatusBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (skin.layout == IpodLayout.ATOMIC) {
-            Icon(Icons.Rounded.Cpu, contentDescription = null, tint = skin.accent, modifier = Modifier.size(12.dp))
+            Icon(Icons.Rounded.Memory, contentDescription = null, tint = skin.accent, modifier = Modifier.size(12.dp))
             Spacer(modifier = Modifier.width(4.dp))
         }
         if (skin.layout == IpodLayout.STRAWBERRY) {
@@ -685,7 +685,7 @@ private fun IpodStatusBar(
             Spacer(modifier = Modifier.width(4.dp))
         }
         if (skin.layout == IpodLayout.CLOUD) {
-            Icon(Icons.Rounded.Moon, contentDescription = null, tint = Color(0xFFFDE68A), modifier = Modifier.size(11.dp))
+            Icon(Icons.Rounded.DarkMode, contentDescription = null, tint = Color(0xFFFDE68A), modifier = Modifier.size(11.dp))
             Spacer(modifier = Modifier.width(4.dp))
         }
         StatusDot(active = pb.isPlaying, color = skin.accent)

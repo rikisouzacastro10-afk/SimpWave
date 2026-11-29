@@ -95,8 +95,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.simpwave.app.model.AppUiTheme
 import com.simpwave.app.model.PlaybackState
-import com.simpwave.app.model.RepeatMode
+import com.simpwave.app.model.RepeatMode as PlaybackRepeatMode
 import com.simpwave.app.model.Track
+import com.simpwave.app.ui.components.ArtworkThumbnail
 import com.simpwave.app.ui.components.PlayerCallbacks
 import com.simpwave.app.ui.theme.GlassMarquee
 import com.simpwave.app.ui.theme.LedDot
@@ -658,7 +659,7 @@ private fun RetroWinampRackPlayer(engineState: ThemeEngineState, callbacks: Play
                         HardwareKey("PLAY", { callbacks.onTogglePlayPause() }, Modifier.weight(1f), container = Color(0xFF4ADE80), contentColor = Color(0xFF07120A), fontSize = 7)
                         HardwareKey("NEXT", { callbacks.onNext() }, Modifier.weight(1f), container = Color(0xFF3F3F46), contentColor = Color(0xFFE4E4E7), fontSize = 7)
                         HardwareKey(if (pb.shuffleEnabled) "SHF ON" else "SHF", callbacks.onToggleShuffle, Modifier.weight(0.8f), container = if (pb.shuffleEnabled) Color(0xFF4ADE80) else Color(0xFF27272A), contentColor = if (pb.shuffleEnabled) Color(0xFF07120A) else Color(0xFFA1A1AA), fontSize = 6)
-                        HardwareKey(if (pb.repeatMode == RepeatMode.OFF) "REP" else pb.repeatMode.name, callbacks.onCycleRepeat, Modifier.weight(0.8f), container = if (pb.repeatMode == RepeatMode.OFF) Color(0xFF27272A) else Color(0xFF4ADE80), contentColor = if (pb.repeatMode == RepeatMode.OFF) Color(0xFFA1A1AA) else Color(0xFF07120A), fontSize = 6)
+                        HardwareKey(if (pb.repeatMode == PlaybackRepeatMode.OFF) "REP" else pb.repeatMode.name, callbacks.onCycleRepeat, Modifier.weight(0.8f), container = if (pb.repeatMode == PlaybackRepeatMode.OFF) Color(0xFF27272A) else Color(0xFF4ADE80), contentColor = if (pb.repeatMode == PlaybackRepeatMode.OFF) Color(0xFFA1A1AA) else Color(0xFF07120A), fontSize = 6)
                     }
                     Spacer(modifier = Modifier.height(5.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2696,7 +2697,7 @@ private fun RetroKawaiiRadioPlayer(engineState: ThemeEngineState, callbacks: Pla
                     modifier = Modifier
                         .width(3.dp)
                         .height(46.dp)
-                        .align(Alignment.TopEnd)
+                        .align(Alignment.End)
                         .graphicsLayer { rotationZ = 18f; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f) }
                         .background(Brush.verticalGradient(listOf(Color(0xFFA1A1AA), Color(0xFF52525B))))
                 )

@@ -83,7 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.simpwave.app.model.LyricLine
 import com.simpwave.app.model.PlaybackState
-import com.simpwave.app.model.RepeatMode
+import com.simpwave.app.model.RepeatMode as PlaybackRepeatMode
 import com.simpwave.app.model.Track
 import com.simpwave.app.ui.components.ArtworkThumbnail
 import com.simpwave.app.ui.components.GoogleLoginRequiredBanner
@@ -284,7 +284,7 @@ fun PlayerTransport(
     shape: Shape = CircleShape,
     showShuffleRepeat: Boolean = true,
     shuffleEnabled: Boolean = false,
-    repeatMode: RepeatMode = RepeatMode.OFF
+    repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.OFF
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -335,9 +335,9 @@ fun PlayerTransport(
         )
         if (showShuffleRepeat) {
             TransportIcon(
-                icon = if (repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                icon = if (repeatMode == PlaybackRepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                 description = "Repetir",
-                tint = if (repeatMode != RepeatMode.OFF) accent else iconTint.copy(alpha = 0.55f),
+                tint = if (repeatMode != PlaybackRepeatMode.OFF) accent else iconTint.copy(alpha = 0.55f),
                 size = 42.dp,
                 onClick = callbacks.onCycleRepeat
             )

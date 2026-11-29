@@ -4,14 +4,20 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +68,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -78,6 +86,7 @@ import com.simpwave.app.ui.theme.brushedMetalBrush
 import com.simpwave.app.ui.theme.chromeMetalBrush
 import com.simpwave.app.ui.theme.goldMetalBrush
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -424,7 +433,7 @@ private fun IpodDevice(
 
     val settingsItems = listOf(
         IpodMenuItem("Modo da Roda", wheelMode) {
-            wheelMode = if (wheelMode == "Volume") "Menu" else "Volume"
+            wheelMode = if (wheelMode == "Volume") "Seek" else "Volume"
         },
         IpodMenuItem("Brilho da Capa", if (showArtworkGlow) "ON" else "OFF") {
             showArtworkGlow = !showArtworkGlow
@@ -460,8 +469,14 @@ private fun IpodDevice(
     fun rotateStep(direction: Int) {
         when (screen) {
             IpodScreen.NOW_PLAYING -> {
-                volume = (volume + direction * 0.05f).coerceIn(0f, 1f)
-                callbacks.onSetVolume(volume)
+                if (wheelMode == "Seek") {
+                    val delta = direction * 3_000L
+                    val target = (pb.positionMs + delta).coerceIn(0L, pb.durationMs.coerceAtLeast(0L))
+                    callbacks.onSeekTo(target)
+                } else {
+                    volume = (volume + direction * 0.05f).coerceIn(0f, 1f)
+                    callbacks.onSetVolume(volume)
+                }
             }
             IpodScreen.LYRICS -> {
                 val delta = direction * 3_000L
@@ -476,6 +491,19 @@ private fun IpodDevice(
                 }
             }
         }
+    }
+
+    // Centro da roda: Play/Pause na tela "Tocando Agora"; seleção nos menus.
+    val onCenterTap: () -> Unit = {
+        if (screen == IpodScreen.NOW_PLAYING) {
+            callbacks.onTogglePlayPause()
+        } else {
+            activateSelected()
+        }
+    }
+    // Toque longo no centro alterna o modo da roda (Volume <-> Seek).
+    val onCenterLongPress: () -> Unit = {
+        wheelMode = if (wheelMode == "Volume") "Seek" else "Volume"
     }
 
     Box(
@@ -530,11 +558,19 @@ private fun IpodDevice(
                             engineState = engineState,
                             callbacks = callbacks,
                             showArtworkGlow = showArtworkGlow,
-                            onMenu = { if (screen == IpodScreen.NOW_PLAYING) pop() else pop() },
+                            onMenu = {
+                                // MENU abre/fecha letras na tela LCD do iPod.
+                                when (screen) {
+                                    IpodScreen.NOW_PLAYING -> push(IpodScreen.LYRICS)
+                                    IpodScreen.LYRICS, IpodScreen.QUEUE, IpodScreen.SETTINGS -> pop()
+                                    else -> push(IpodScreen.NOW_PLAYING)
+                                }
+                            },
                             onPrev = callbacks.onPrevious,
                             onNext = callbacks.onNext,
                             onPlayPause = callbacks.onTogglePlayPause,
-                            onSelect = ::activateSelected,
+                            onSelect = onCenterTap,
+                            onCenterLongPress = onCenterLongPress,
                             onWheelStep = ::rotateStep,
                             onMenuIndex = { menuIndex = it }
                         )
@@ -553,11 +589,19 @@ private fun IpodDevice(
                         engineState = engineState,
                         callbacks = callbacks,
                         showArtworkGlow = showArtworkGlow,
-                        onMenu = { if (screen == IpodScreen.NOW_PLAYING) pop() else pop() },
+                        onMenu = {
+                            // MENU abre/fecha letras na tela LCD do iPod.
+                            when (screen) {
+                                IpodScreen.NOW_PLAYING -> push(IpodScreen.LYRICS)
+                                IpodScreen.LYRICS, IpodScreen.QUEUE, IpodScreen.SETTINGS -> pop()
+                                else -> push(IpodScreen.NOW_PLAYING)
+                            }
+                        },
                         onPrev = callbacks.onPrevious,
                         onNext = callbacks.onNext,
                         onPlayPause = callbacks.onTogglePlayPause,
-                        onSelect = ::activateSelected,
+                        onSelect = onCenterTap,
+                        onCenterLongPress = onCenterLongPress,
                         onWheelStep = ::rotateStep,
                         onMenuIndex = { menuIndex = it }
                     )
@@ -586,6 +630,7 @@ private fun IpodShellBody(
     onNext: () -> Unit,
     onPlayPause: () -> Unit,
     onSelect: () -> Unit,
+    onCenterLongPress: () -> Unit,
     onWheelStep: (Int) -> Unit,
     onMenuIndex: (Int) -> Unit
 ) {
@@ -637,7 +682,8 @@ private fun IpodShellBody(
                 onPrev = onPrev,
                 onNext = onNext,
                 onPlayPause = onPlayPause,
-                onSelect = onSelect
+                onSelect = onSelect,
+                onCenterLongPress = onCenterLongPress
             )
             if (skin.layout == IpodLayout.CLOUD) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -706,7 +752,16 @@ private fun IpodStatusBar(
                 .padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
             Text(
-                text = "${(volume * 100).toInt()}%",
+                text = if (wheelMode == "Seek") {
+                    val pct = if (pb.durationMs > 0L) {
+                        (pb.positionMs * 100L / pb.durationMs).coerceIn(0L, 100L)
+                    } else {
+                        0L
+                    }
+                    "SEEK $pct%"
+                } else {
+                    "VOL ${(volume * 100).toInt()}%"
+                },
                 fontFamily = FontFamily.Monospace,
                 fontSize = 7.sp,
                 fontWeight = FontWeight.Bold,
@@ -1183,8 +1238,17 @@ private fun CatEars(skin: IpodSkin) {
 }
 
 /**
- * Click Wheel real com atan2, acumulador de 15° e tick háptico de 8 ms.
+ * Click Wheel 100% interativa:
+ * - `awaitEachGesture` + `PointerEventPass.Initial` + `change.consume()` bloqueiam o
+ *   scroll/ModalBottomSheet pai e garantem que o arraste na roda nunca seja roubado.
+ * - Anel (r >= 0.36): atan2 com delta normalizado em [-PI, PI]; a cada 14° dispara
+ *   háptico e um passo real de volume/seek (modo alternado por toque longo no centro).
+ * - Centro (r < 0.36): toque = Play/Pause (ou seleção de menu) com afundamento;
+ *   toque longo = alterna o modo da roda entre Volume e Seek.
+ * - Toque cardinal no anel: topo = MENU, base = PLAY/PAUSE, esquerda = ANTERIOR,
+ *   direita = PRÓXIMA, com feedback visual de pressão.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun IpodClickWheel(
     skin: IpodSkin,
@@ -1193,11 +1257,18 @@ private fun IpodClickWheel(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onPlayPause: () -> Unit,
-    onSelect: () -> Unit
+    onSelect: () -> Unit,
+    onCenterLongPress: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
-    var lastAngle by remember { mutableStateOf<Float?>(null) }
-    var accumulated by remember { mutableFloatStateOf(0f) }
+    var wheelPressed by remember { mutableStateOf(false) }
+    val centerInteraction = remember { MutableInteractionSource() }
+    val centerPressed by centerInteraction.collectIsPressedAsState()
+    val centerScale by animateFloatAsState(
+        targetValue = if (centerPressed) 0.90f else 1f,
+        animationSpec = tween(90),
+        label = "ipodCenterSink"
+    )
 
     Box(
         modifier = Modifier
@@ -1207,41 +1278,77 @@ private fun IpodClickWheel(
             .background(skin.wheel)
             .border(2.dp, skin.wheelBorder, CircleShape)
             .pointerInput(Unit) {
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                detectDragGestures(
-                    onDragStart = { offset ->
-                        lastAngle = atan2(offset.y - cy, offset.x - cx)
-                        accumulated = 0f
-                    },
-                    onDragEnd = { lastAngle = null },
-                    onDragCancel = { lastAngle = null },
-                    onDrag = { change, _ ->
-                        val angle = atan2(change.position.y - cy, change.position.x - cx)
-                        val previous = lastAngle
-                        if (previous != null) {
-                            var delta = angle - previous
-                            if (delta > PI) delta -= (2f * PI.toFloat())
-                            if (delta < -PI) delta += (2f * PI.toFloat())
-                            accumulated += delta
-                            val threshold = (15f * PI.toFloat() / 180f)
-                            while (accumulated >= threshold) {
-                                accumulated -= threshold
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onWheelStep(1)
-                            }
-                            while (accumulated <= -threshold) {
-                                accumulated += threshold
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onWheelStep(-1)
-                            }
-                        }
-                        lastAngle = angle
+                val threshold = 14f * PI.toFloat() / 180f
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val downVec = Offset(down.position.x - cx, down.position.y - cy)
+                    val centerRadius = size.minDimension * 0.5f * 0.36f
+                    if (downVec.getDistance() < centerRadius) {
+                        // Centro: deixa o combinedClickable do botão central tratar.
+                        return@awaitEachGesture
                     }
-                )
+                    down.consume()
+                    wheelPressed = true
+                    var lastAngle = atan2(downVec.y, downVec.x)
+                    var accumulated = 0f
+                    var moved = false
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.changedToUpIgnoreConsumed()) {
+                            change.consume()
+                            break
+                        }
+                        totalDx += change.position.x - change.previousPosition.x
+                        totalDy += change.position.y - change.previousPosition.y
+                        if (abs(totalDx) + abs(totalDy) > 6f) moved = true
+                        val vec = Offset(change.position.x - cx, change.position.y - cy)
+                        val angle = atan2(vec.y, vec.x)
+                        var delta = angle - lastAngle
+                        if (delta > PI.toFloat()) delta -= 2f * PI.toFloat()
+                        if (delta < -PI.toFloat()) delta += 2f * PI.toFloat()
+                        accumulated += delta
+                        lastAngle = angle
+                        while (accumulated >= threshold) {
+                            accumulated -= threshold
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onWheelStep(1)
+                        }
+                        while (accumulated <= -threshold) {
+                            accumulated += threshold
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onWheelStep(-1)
+                        }
+                        change.consume()
+                    }
+                    wheelPressed = false
+                    if (!moved) {
+                        // Toque cardinal no anel (sem arraste).
+                        val angleDeg = Math.toDegrees(lastAngle.toDouble()).toFloat()
+                        when {
+                            angleDeg in -135f..-45f -> onMenu()
+                            angleDeg in 45f..135f -> onPlayPause()
+                            angleDeg >= 135f || angleDeg < -135f -> onPrev()
+                            else -> onNext()
+                        }
+                    }
+                }
             },
         contentAlignment = Alignment.Center
     ) {
+        if (wheelPressed) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .border(3.dp, skin.accent.copy(alpha = 0.45f), CircleShape)
+            )
+        }
+        // Rótulos estáticos das 4 zonas: o gesto é tratado pelo pointerInput acima.
         Text(
             text = "MENU",
             fontFamily = skin.font,
@@ -1250,43 +1357,57 @@ private fun IpodClickWheel(
             color = skin.wheelLabel,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .clickable(onClick = onMenu)
-                .padding(top = 12.dp, start = 20.dp, end = 20.dp, bottom = 8.dp)
+                .padding(top = 12.dp)
         )
-        IconButton(
-            onClick = onPrev,
+        Icon(
+            Icons.Rounded.SkipPrevious,
+            contentDescription = "Anterior",
+            tint = skin.wheelLabel,
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = 4.dp)
-        ) {
-            Icon(Icons.Rounded.SkipPrevious, contentDescription = "Anterior", tint = skin.wheelLabel, modifier = Modifier.size(22.dp))
-        }
-        IconButton(
-            onClick = onNext,
+                .padding(start = 16.dp)
+                .size(22.dp)
+        )
+        Icon(
+            Icons.Rounded.SkipNext,
+            contentDescription = "Próxima",
+            tint = skin.wheelLabel,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .padding(end = 4.dp)
-        ) {
-            Icon(Icons.Rounded.SkipNext, contentDescription = "Próxima", tint = skin.wheelLabel, modifier = Modifier.size(22.dp))
-        }
-        IconButton(
-            onClick = onPlayPause,
+                .padding(end = 16.dp)
+                .size(22.dp)
+        )
+        Icon(
+            Icons.Rounded.PlayArrow,
+            contentDescription = "Reproduzir",
+            tint = skin.wheelLabel,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 6.dp)
-        ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = "Reproduzir", tint = skin.wheelLabel, modifier = Modifier.size(20.dp))
-        }
+                .padding(bottom = 14.dp)
+                .size(20.dp)
+        )
         Box(
             modifier = Modifier
                 .size(skin.wheelSize * 0.36f)
+                .graphicsLayer {
+                    scaleX = centerScale
+                    scaleY = centerScale
+                }
                 .clip(CircleShape)
                 .background(skin.wheelCenter)
                 .border(1.5.dp, skin.wheelBorder, CircleShape)
-                .clickable {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelect()
-                },
+                .combinedClickable(
+                    interactionSource = centerInteraction,
+                    indication = null,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelect()
+                    },
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onCenterLongPress()
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.size(10.dp)) {

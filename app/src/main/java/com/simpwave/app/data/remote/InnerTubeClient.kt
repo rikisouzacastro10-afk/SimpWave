@@ -29,8 +29,11 @@ class LoginRequiredException(message: String) : Exception(message)
 
 /**
  * 100% InnerTube REST client (zero API Key required).
- * - Sends Cookie + SAPISIDHASH (when logged in via WebView) or visitorData (anonymous).
- * - Cascading player resolution: ANDROID_VR (1.56.21) -> IOS (19.29.1) -> ANDROID_MUSIC.
+ * - WEB_REMIX (Home/Busca/Biblioteca/Playlists): envia Cookie + SAPISIDHASH da sessão web.
+ * - /youtubei/v1/player (streaming): clientes móveis (ANDROID_VR/IOS) SEM Cookie e SEM
+ *   Authorization — apenas X-Goog-Visitor-Id. YouTube rejeita com 400/403 se a sessão
+ *   web for misturada com cliente móvel, o que deixava o app em "Carregando áudio...".
+ * - Cascata: ANDROID_VR (1.56.21) -> IOS (19.45.4) -> ANDROID_MUSIC.
  */
 class InnerTubeClient(
     private val httpClient: OkHttpClient,
@@ -126,11 +129,11 @@ class InnerTubeClient(
         }
 
     /**
-     * POSTs to https://music.youtube.com/youtubei/v1/player cascading:
-     * 1) IOS (19.29.1)
-     * 2) ANDROID_VR (1.56.21)
-     * 3) ANDROID_MUSIC (7.16.53)
-     * Sends Cookie + SAPISIDHASH if logged in, or visitorData if anonymous.
+     * POSTs to https://music.youtube.com/youtubei/v1/player with a mobile-client cascade:
+     * 1) ANDROID_VR (1.56.21) — User-Agent exato do cliente Oculus;
+     * 2) IOS (19.45.4) — User-Agent exato do iPhone16,2 / iOS 18.1;
+     * 3) ANDROID_MUSIC (7.16.53).
+     * NENHUMA tentativa móvel envia Cookie/Authorization: somente X-Goog-Visitor-Id.
      */
     suspend fun resolveStreamUrl(videoId: String, quality: AudioQuality): Result<ResolvedStream> =
         withContext(Dispatchers.IO) {
@@ -151,10 +154,10 @@ class InnerTubeClient(
                     PlayerAttempt(
                         url = "$YTM_BASE_URL/player?prettyPrint=false",
                         clientName = "IOS",
-                        clientVersion = "19.29.1",
-                        userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)",
+                        clientVersion = "19.45.4",
+                        userAgent = "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)",
                         osName = "iPhone",
-                        osVersion = "17.5.1.21F90",
+                        osVersion = "18.1.0.22B83",
                         clientIdHeader = "5"
                     ),
                     PlayerAttempt(
@@ -189,15 +192,21 @@ class InnerTubeClient(
                             put("contentCheckOk", true)
                             put("racyCheckOk", true)
                         }
+                        // Cliente móvel: NUNCA Cookie/Authorization da sessão web.
+                        val mobileHeaders = mutableMapOf(
+                            "X-YouTube-Client-Name" to attempt.clientIdHeader,
+                            "X-YouTube-Client-Version" to attempt.clientVersion
+                        )
+                        visitor?.takeIf { it.isNotBlank() }?.let {
+                            mobileHeaders["X-Goog-Visitor-Id"] = it
+                        }
                         val root = postInnerTube(
                             url = attempt.url,
                             body = payload,
                             userAgent = attempt.userAgent,
                             origin = ORIGIN_MUSIC,
-                            extraHeaders = mapOf(
-                                "X-YouTube-Client-Name" to attempt.clientIdHeader,
-                                "X-YouTube-Client-Version" to attempt.clientVersion
-                            )
+                            extraHeaders = mobileHeaders,
+                            includeAuth = false
                         )
 
                         val playability = root["playabilityStatus"] as? JsonObject
@@ -208,16 +217,21 @@ class InnerTubeClient(
                             reason.contains("confirm you", ignoreCase = true)
                         ) {
                             sawLoginRequired = true
-                            throw LoginRequiredException(
-                                reason.ifBlank { "O YouTube solicitou login na conta Google para reproduzir esta faixa." }
-                            )
+                            if (!authManager.isLoggedIn()) {
+                                throw LoginRequiredException(
+                                    reason.ifBlank { "O YouTube solicitou login na conta Google para reproduzir esta faixa." }
+                                )
+                            }
+                            // Sessão web presente: não é erro de login do usuário; tenta o próximo cliente.
+                            error("Player Exo restrito em ${attempt.clientName}: ${reason.ifBlank { status }}")
                         }
 
                         val streamUrl = InnerTubeParser.selectBestAudioStream(root, quality)
                             ?: error("Stream indisponível em ${attempt.clientName}")
 
-                        val streamHeaders = authManager.buildAuthHeaders(ORIGIN_MUSIC).toMutableMap()
-                        // Repassa o MESMO visitorData usado no /player para o googlevideo.com
+                        // googlevideo.com exige os headers do cliente que gerou a URL.
+                        // Cookies/session da web invalidam a assinatura do stream (403).
+                        val streamHeaders = mutableMapOf<String, String>()
                         visitor?.takeIf { it.isNotBlank() }?.let {
                             streamHeaders["X-Goog-Visitor-Id"] = it
                         }
@@ -268,7 +282,8 @@ class InnerTubeClient(
         body: JsonObject,
         userAgent: String,
         origin: String,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        includeAuth: Boolean = true
     ): JsonObject {
         val requestBody = body.toString().toRequestBody(JSON_MEDIA_TYPE)
         val builder = Request.Builder()
@@ -281,12 +296,15 @@ class InnerTubeClient(
             .header("X-Goog-Api-Format-Version", "2")
             .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
 
-        authManager.buildAuthHeaders(origin).forEach { (k, v) -> builder.header(k, v) }
+        // somente WEB_REMIX carrega a sessão; clientes móveis do /player NÃO.
+        if (includeAuth) {
+            authManager.buildAuthHeaders(origin).forEach { (k, v) -> builder.header(k, v) }
+        }
         extraHeaders.forEach { (k, v) -> builder.header(k, v) }
 
         httpClient.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
-                if (response.code == 401 || response.code == 403) {
+                if (includeAuth && (response.code == 401 || response.code == 403)) {
                     throw LoginRequiredException("Acesso negado pelo YouTube (${response.code}).")
                 }
                 error("InnerTube HTTP ${response.code}: ${response.message}")

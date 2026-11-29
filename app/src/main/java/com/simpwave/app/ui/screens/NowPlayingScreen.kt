@@ -8,6 +8,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,9 +48,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.simpwave.app.model.AudioQuality
 import com.simpwave.app.model.Track
 import com.simpwave.app.model.UiCategory
@@ -61,6 +64,7 @@ import com.simpwave.app.ui.components.SpicyLyricsView
 import com.simpwave.app.ui.screens.players.IpodPlayerDispatcher
 import com.simpwave.app.ui.screens.players.ModernPlayerDispatcher
 import com.simpwave.app.ui.screens.players.RetroPlayerDispatcher
+import com.simpwave.app.ui.theme.LiquidGlassLevel
 import com.simpwave.app.ui.theme.ThemeEngineState
 
 /**
@@ -175,6 +179,45 @@ fun NowPlayingScreen(
                 tint = Color.White,
                 modifier = Modifier.size(28.dp)
             )
+        }
+
+        // Seletor rápido de Liquid Glass (0 = Desligado … 4 = Ultra) na barra superior.
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 4.dp, end = 6.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.Black.copy(alpha = 0.38f))
+                .padding(horizontal = 3.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LiquidGlassLevel.entries.forEach { level ->
+                val active = level == engineState.liquidGlassLevel
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (active) engineState.artworkPalette.vibrant else Color.White.copy(alpha = 0.08f)
+                        )
+                        .border(
+                            1.dp,
+                            if (active) Color.White.copy(alpha = 0.7f) else Color.Transparent,
+                            CircleShape
+                        )
+                        .clickable { audioFxCallbacks.onSetLiquidGlassLevel(level) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        level.ordinal.toString(),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (active) Color.Black else Color.White.copy(alpha = 0.8f)
+                    )
+                }
+            }
         }
     }
 

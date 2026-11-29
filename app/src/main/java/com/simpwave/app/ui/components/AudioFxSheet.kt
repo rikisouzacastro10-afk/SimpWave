@@ -215,7 +215,7 @@ fun AudioFxSheet(
                 ) { callbacks.onSetVirtualizerStrength(it.toInt()) }
             }
 
-            FxSection(title = "LIQUID GLASS", caption = "Nível de refração/vidro do sistema (4 níveis)") {
+            FxSection(title = "LIQUID GLASS", caption = "Nível de refração/vidro do sistema (0–4)") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     LiquidGlassLevel.entries.forEach { level ->
                         val active = level == liquidGlassLevel

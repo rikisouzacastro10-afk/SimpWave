@@ -282,21 +282,27 @@ class PlaybackController(
         }
         armLoadWatchdog(track.id)
 
+        // scope usa Dispatchers.Main.immediate: setMediaItems/prepare/play rodam na Main thread.
         scope.launch {
-            val player = ensureController() ?: return@launch
-            val items = targetQueue.map { it.toMediaItem() }
-            player.setMediaItems(items, startIndex, 0L)
-            player.volume = 1f
-            player.prepare()
-            player.play()
-            repository.recordPlayed(track)
+            try {
+                val player = ensureController() ?: return@launch
+                val items = targetQueue.map { it.toMediaItem() }
+                player.setMediaItems(items, startIndex, 0L)
+                player.volume = 1f
+                player.prepare()
+                player.play()
+                repository.recordPlayed(track)
 
-            if (targetQueue.size == 1) {
-                val upNext = repository.fetchUpNext(track.id)
-                if (upNext.isNotEmpty() && player.currentMediaItem?.mediaId == track.id) {
-                    upNext.forEach { trackLookup[it.id] = it }
-                    player.addMediaItems(upNext.map { it.toMediaItem() })
+                if (targetQueue.size == 1) {
+                    val upNext = repository.fetchUpNext(track.id)
+                    if (upNext.isNotEmpty() && player.currentMediaItem?.mediaId == track.id) {
+                        upNext.forEach { trackLookup[it.id] = it }
+                        player.addMediaItems(upNext.map { it.toMediaItem() })
+                    }
                 }
+            } finally {
+                // Nunca deixa o estado "Carregando áudio..." preso, mesmo em falha.
+                _state.update { it.copy(isResolvingStream = false) }
             }
         }
     }

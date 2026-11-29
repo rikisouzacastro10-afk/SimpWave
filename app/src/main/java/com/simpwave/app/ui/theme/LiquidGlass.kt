@@ -57,8 +57,10 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * 4 níveis de Liquid Glass traduzidos do CSS do sonicsynth-ref:
- * basic (blur 10px), medium (22px), high (34px) e ultra (48px + refração dupla).
+ * 5 níveis de Liquid Glass (0..4) traduzidos do CSS do sonicsynth-ref:
+ * 0 = Desligado, 1 = Sutil (blur 12px), 2 = Médio (22px),
+ * 3 = Intenso (34px) e 4 = Ultra (48px + refração dupla).
+ * O índice ordinal corresponde exatamente ao nível 0..4 usado na interface.
  */
 enum class LiquidGlassLevel(
     val label: String,
@@ -69,9 +71,10 @@ enum class LiquidGlassLevel(
     val shadowElevation: Dp,
     val highlightAlpha: Float
 ) {
-    BASIC("Básico", 10.dp, 0.72f, 0.16f, 0.24f, 8.dp, 0.18f),
+    OFF("Desligado", 0.dp, 0.96f, 0f, 0f, 0.dp, 0f),
+    SUBTLE("Sutil", 12.dp, 0.70f, 0.20f, 0.30f, 7.dp, 0.18f),
     MEDIUM("Médio", 22.dp, 0.52f, 0.32f, 0.50f, 14.dp, 0.28f),
-    HIGH("Alto", 34.dp, 0.34f, 0.46f, 0.72f, 20.dp, 0.40f),
+    INTENSE("Intenso", 34.dp, 0.34f, 0.46f, 0.72f, 20.dp, 0.40f),
     ULTRA("Ultra", 48.dp, 0.24f, 0.62f, 0.92f, 28.dp, 0.55f)
 }
 
@@ -82,7 +85,7 @@ enum class LiquidGlassLevel(
 @Composable
 fun LiquidGlassSurface(
     modifier: Modifier = Modifier,
-    level: LiquidGlassLevel = LiquidGlassLevel.HIGH,
+    level: LiquidGlassLevel = LiquidGlassLevel.MEDIUM,
     shape: Shape = RoundedCornerShape(24.dp),
     accent: Color = Color(0xFF8B5CF6),
     tint: Color = Color(0xFF0F1523),
@@ -90,6 +93,17 @@ fun LiquidGlassSurface(
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable BoxScope.() -> Unit
 ) {
+    // Nível 0 = Desligado: superfície plana, sem reflexos, bordas ou sombra.
+    if (level == LiquidGlassLevel.OFF) {
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(tint.copy(alpha = 0.94f))
+        ) {
+            Box(modifier = Modifier.padding(contentPadding), content = content)
+        }
+        return
+    }
     val sheen by rememberInfiniteTransition(label = "glassSheen").animateFloat(
         initialValue = -0.6f,
         targetValue = 1.6f,
@@ -194,12 +208,18 @@ fun LiquidGlassIconButton(
             .shadow(level.shadowElevation / 2, CircleShape, ambientColor = accent, spotColor = Color.Black)
             .clip(CircleShape)
             .background(
-                Brush.radialGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.20f + level.tintAlpha * 0.10f),
-                        Color.Black.copy(alpha = 0.18f)
+                if (level == LiquidGlassLevel.OFF) {
+                    Brush.radialGradient(
+                        listOf(Color.Black.copy(alpha = 0.32f), Color.Black.copy(alpha = 0.32f))
                     )
-                )
+                } else {
+                    Brush.radialGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.20f + level.tintAlpha * 0.10f),
+                            Color.Black.copy(alpha = 0.18f)
+                        )
+                    )
+                }
             )
             .border(1.dp, Color.White.copy(alpha = level.borderAlpha), CircleShape)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),

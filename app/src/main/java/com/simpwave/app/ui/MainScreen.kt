@@ -57,6 +57,7 @@ import com.simpwave.app.ui.screens.PlaylistDetailScreen
 import com.simpwave.app.ui.screens.SearchScreen
 import com.simpwave.app.ui.screens.SettingsScreen
 import com.simpwave.app.ui.screens.ThemeSelectorScreen
+import com.simpwave.app.ui.theme.LiquidGlassLevel
 import kotlinx.coroutines.launch
 
 private enum class TopDestination(
@@ -93,6 +94,11 @@ fun MainScreen(viewModel: MainViewModel) {
     val accentColor = engineState.artworkPalette.vibrant
 
     var showNowPlaying by remember { mutableStateOf(false) }
+    // Tema aplicado imediatamente ao abrir o player, sem esperar o DataStore emitir.
+    var playerThemeOverride by remember { mutableStateOf<AppUiTheme?>(null) }
+    val playerEngineState = playerThemeOverride
+        ?.let { engineState.copy(selectedTheme = it) }
+        ?: engineState
     var showEqualizer by remember { mutableStateOf(false) }
     var showGoogleLogin by remember { mutableStateOf(false) }
     var trackForPlaylistSheet by remember { mutableStateOf<Track?>(null) }
@@ -106,6 +112,7 @@ fun MainScreen(viewModel: MainViewModel) {
     BackHandler(enabled = trackForPlaylistSheet != null) { trackForPlaylistSheet = null }
     BackHandler(enabled = showGoogleLogin) { showGoogleLogin = false }
     BackHandler(enabled = showNowPlaying && !showEqualizer && !showGoogleLogin && trackForPlaylistSheet == null) {
+        playerThemeOverride = null
         showNowPlaying = false
     }
     val isNonHomeTopTab = currentRoute in setOf(
@@ -161,19 +168,29 @@ fun MainScreen(viewModel: MainViewModel) {
                                 uiTheme = engineState.selectedTheme,
                                 playbackState = playbackState,
                                 palette = engineState.artworkPalette,
-                                onExpand = { showNowPlaying = true },
+                                glassLevel = engineState.liquidGlassLevel,
+                                onExpand = {
+                                    playerThemeOverride = engineState.selectedTheme
+                                    showNowPlaying = true
+                                },
                                 onTogglePlayPause = viewModel.themeEngine::togglePlayPause,
                                 onNext = viewModel.themeEngine::skipToNext
                             )
                         }
                     }
-                    NavigationBar(
-                        containerColor = if (engineState.selectedTheme == AppUiTheme.SIMPMUSIC_FLOW) {
-                            Color.Black
-                        } else {
-                            Color(0xFF121218)
-                        }
-                    ) {
+                    val navBase = if (engineState.selectedTheme == AppUiTheme.SIMPMUSIC_FLOW) {
+                        Color.Black
+                    } else {
+                        Color(0xFF121218)
+                    }
+                    val navAlpha = when (engineState.liquidGlassLevel) {
+                        LiquidGlassLevel.OFF -> 0.98f
+                        LiquidGlassLevel.SUBTLE -> 0.92f
+                        LiquidGlassLevel.MEDIUM -> 0.82f
+                        LiquidGlassLevel.INTENSE -> 0.68f
+                        LiquidGlassLevel.ULTRA -> 0.52f
+                    }
+                    NavigationBar(containerColor = navBase.copy(alpha = navAlpha)) {
                         TopDestination.entries.forEach { dest ->
                             val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
                             NavigationBarItem(
@@ -317,15 +334,21 @@ fun MainScreen(viewModel: MainViewModel) {
                         selectedTheme = engineState.selectedTheme,
                         hasActiveTrack = playbackState.currentTrack != null,
                         onSelectTheme = { theme ->
+                            playerThemeOverride = theme
                             viewModel.themeEngine.selectUiTheme(theme)
                             coroutineScope.launch {
-                                snackbarHostState.showSnackbar("Interface: ${theme.displayName}")
+                                snackbarHostState.showSnackbar("Interface ativa: ${theme.displayName}")
                             }
                         },
                         onPlayDemo = {
                             viewModel.themeEngine.playTrack(DemoCatalog.tracks.first(), DemoCatalog.tracks)
                         },
-                        onOpenNowPlaying = { showNowPlaying = true }
+                        onOpenNowPlaying = {
+                            playerThemeOverride = playerThemeOverride ?: engineState.selectedTheme
+                            showNowPlaying = true
+                        },
+                        liquidGlassLevel = engineState.liquidGlassLevel,
+                        onSelectLiquidGlass = viewModel.themeEngine::selectLiquidGlassLevel
                     )
                 }
 
@@ -402,9 +425,12 @@ fun MainScreen(viewModel: MainViewModel) {
             val engine = viewModel.themeEngine
             val fx = viewModel.audioEffectsManager
             NowPlayingScreen(
-                engineState = engineState,
+                engineState = playerEngineState,
                 audioQuality = settings.audioQuality,
-                onDismiss = { showNowPlaying = false },
+                onDismiss = {
+                    playerThemeOverride = null
+                    showNowPlaying = false
+                },
                 onTogglePlayPause = engine::togglePlayPause,
                 onNext = engine::skipToNext,
                 onPrevious = engine::skipToPrevious,

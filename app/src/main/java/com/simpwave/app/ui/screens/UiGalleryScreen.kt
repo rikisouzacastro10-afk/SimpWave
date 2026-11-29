@@ -3,6 +3,7 @@ package com.simpwave.app.ui.screens
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.simpwave.app.model.AppUiTheme
+import com.simpwave.app.ui.theme.LiquidGlassLevel
 
 /**
  * Compatibilidade: a aba "UIs" usa [ThemeSelectorScreen].
@@ -15,7 +16,9 @@ fun UiGalleryScreen(
     onSelectTheme: (AppUiTheme) -> Unit,
     onPlayDemo: () -> Unit,
     onOpenNowPlaying: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    liquidGlassLevel: LiquidGlassLevel = LiquidGlassLevel.MEDIUM,
+    onSelectLiquidGlass: (LiquidGlassLevel) -> Unit = {}
 ) {
     ThemeSelectorScreen(
         selectedTheme = selectedTheme,
@@ -23,6 +26,8 @@ fun UiGalleryScreen(
         onSelectTheme = onSelectTheme,
         onPlayDemo = onPlayDemo,
         onOpenNowPlaying = onOpenNowPlaying,
-        modifier = modifier
+        modifier = modifier,
+        liquidGlassLevel = liquidGlassLevel,
+        onSelectLiquidGlass = onSelectLiquidGlass
     )
 }

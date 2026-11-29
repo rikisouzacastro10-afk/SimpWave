@@ -38,7 +38,7 @@ data class UserSettings(
     val lyricsOffsetMs: Long = 0L,
     val equalizerEnabled: Boolean = false,
     val bassBoostStrength: Int = 0,
-    val liquidGlassLevel: LiquidGlassLevel = LiquidGlassLevel.HIGH,
+    val liquidGlassLevel: LiquidGlassLevel = LiquidGlassLevel.MEDIUM,
     val reverbPreset: Int = 2,
     val reverbLevel: Int = 260,
     val delayMs: Int = 180,
@@ -70,8 +70,12 @@ class SettingsStore(private val context: Context) {
             } ?: AppUiTheme.SIMPMUSIC_FLOW
 
             val glassLevel = prefs[KEY_LIQUID_GLASS]?.let { name ->
+                // Aceita tanto o nome novo (OFF/SUBTLE/...) quanto o ordinal "0".."4".
                 runCatching { LiquidGlassLevel.valueOf(name) }.getOrNull()
-            } ?: LiquidGlassLevel.HIGH
+                    ?: name.toIntOrNull()?.let { idx ->
+                        LiquidGlassLevel.entries.getOrNull(idx)
+                    }
+            } ?: LiquidGlassLevel.MEDIUM
 
             UserSettings(
                 amoledBlack = prefs[KEY_AMOLED_BLACK] ?: true,

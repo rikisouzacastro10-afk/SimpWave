@@ -196,8 +196,9 @@ object InnerTubeParser {
 
     /**
      * Seleciona audio/mp4 (AAC) ou audio/webm (Opus) de MAIOR bitrate.
-     * Prioriza formatos com `url` direta (ANDROID_VR / IOS) e também aceita
-     * `signatureCipher`/`cipher` quando o parâmetro `url` já vem resolvido.
+     * Exige `url` direta e não nula (ANDROID_VR / IOS); formatos que só trazem
+     * `signatureCipher`/`cipher` são descartados — o download deles exigiria
+     * descrambling e é a causa de streams presos em "Carregando áudio...".
      */
     fun selectBestAudioStream(playerRoot: JsonObject, quality: AudioQuality): String? {
         val streamingData = playerRoot.obj("streamingData") ?: return null
@@ -241,17 +242,9 @@ object InnerTubeParser {
     }
 
     private fun resolveFormatUrl(format: JsonObject): String? {
-        format.str("url")?.takeIf { it.isNotBlank() }?.let { return unescapeUrl(it) }
-
-        val cipher = format.str("signatureCipher") ?: format.str("cipher") ?: return null
-        val encodedUrl = cipher.split("&")
-            .firstOrNull { it.startsWith("url=") }
-            ?.substringAfter("url=")
-            ?: return null
-        val decoded = runCatching {
-            java.net.URLDecoder.decode(encodedUrl, "UTF-8")
-        }.getOrNull() ?: encodedUrl
-        return decoded.takeIf { it.startsWith("http") }?.let(::unescapeUrl)
+        // Somente URLs diretas: formatos com APENAS signatureCipher são ignorados.
+        val url = format.str("url")?.takeIf { it.isNotBlank() } ?: return null
+        return unescapeUrl(url)
     }
 
     private fun unescapeUrl(url: String): String =

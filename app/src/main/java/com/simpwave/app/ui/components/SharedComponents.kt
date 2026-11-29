@@ -70,6 +70,7 @@ import com.simpwave.app.model.ArtworkPalette
 import com.simpwave.app.model.PlaybackState
 import com.simpwave.app.model.Playlist
 import com.simpwave.app.model.Track
+import com.simpwave.app.ui.theme.LiquidGlassLevel
 import com.simpwave.app.ui.theme.LyricsState
 
 fun formatMillis(ms: Long): String {
@@ -315,7 +316,8 @@ fun AdaptiveMiniPlayerBar(
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    glassLevel: LiquidGlassLevel = LiquidGlassLevel.MEDIUM
 ) {
     val track = playbackState.currentTrack ?: return
     val progress = if (playbackState.durationMs > 0L) {
@@ -333,11 +335,19 @@ fun AdaptiveMiniPlayerBar(
         else -> RoundedCornerShape(16.dp)
     }
 
+    // O nível de Liquid Glass controla translucidez, brilho e elevação do mini player.
+    val glassAlpha = when (glassLevel) {
+        LiquidGlassLevel.OFF -> 1f
+        LiquidGlassLevel.SUBTLE -> 0.94f
+        LiquidGlassLevel.MEDIUM -> 0.86f
+        LiquidGlassLevel.INTENSE -> 0.74f
+        LiquidGlassLevel.ULTRA -> 0.60f
+    }
     val containerColor = when {
         isPill -> Color(0xFF121216)
-        isSpotify -> palette.darkVibrant.copy(alpha = 0.94f)
+        isSpotify -> palette.darkVibrant
         else -> Color(0xFF14171F)
-    }
+    }.copy(alpha = glassAlpha)
 
     val accent = when {
         isSpotify -> Color(0xFF1DB954)
@@ -356,9 +366,13 @@ fun AdaptiveMiniPlayerBar(
             .clickable(onClick = onExpand),
         shape = shape,
         color = containerColor,
-        border = if (isPill) BorderStroke(1.dp, accent.copy(alpha = 0.45f)) else null,
-        tonalElevation = 8.dp,
-        shadowElevation = 8.dp
+        border = if (isPill && glassLevel != LiquidGlassLevel.OFF) {
+            BorderStroke(1.dp, accent.copy(alpha = 0.25f + glassLevel.borderAlpha * 0.5f))
+        } else {
+            null
+        },
+        tonalElevation = if (glassLevel == LiquidGlassLevel.OFF) 0.dp else glassLevel.shadowElevation / 2,
+        shadowElevation = if (glassLevel == LiquidGlassLevel.OFF) 0.dp else glassLevel.shadowElevation / 2
     ) {
         Column {
             Row(

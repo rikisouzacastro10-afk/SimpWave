@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.simpwave.app.model.AppUiTheme
 import com.simpwave.app.model.UiCategory
+import com.simpwave.app.ui.theme.LiquidGlassLevel
 import kotlin.math.sin
 
 /**
@@ -66,7 +67,9 @@ fun ThemeSelectorScreen(
     onSelectTheme: (AppUiTheme) -> Unit,
     onPlayDemo: () -> Unit,
     onOpenNowPlaying: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    liquidGlassLevel: LiquidGlassLevel = LiquidGlassLevel.MEDIUM,
+    onSelectLiquidGlass: (LiquidGlassLevel) -> Unit = {}
 ) {
     val categories = UiCategory.entries
     var selectedCategory by remember { mutableStateOf(selectedTheme.category) }
@@ -116,6 +119,13 @@ fun ThemeSelectorScreen(
             }
         }
 
+        LiquidGlassSelector(
+            level = liquidGlassLevel,
+            onSelect = onSelectLiquidGlass,
+            accent = selectedTheme.previewPrimary,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+        )
+
         ScrollableTabRow(selectedTabIndex = selectedTabIndex, edgePadding = 12.dp) {
             categories.forEach { category ->
                 val count = AppUiTheme.entries.count { it.category == category }
@@ -138,9 +148,110 @@ fun ThemeSelectorScreen(
                 ThemeCard(
                     theme = theme,
                     isSelected = theme == selectedTheme,
+                    glassLevel = liquidGlassLevel,
                     onClick = { openTheme(theme) }
                 )
             }
+        }
+    }
+}
+
+/**
+ * Seletor visível de Liquid Glass (0 = Desligado … 4 = Ultra) com prévia imediata.
+ * Fica no topo fixo da aba UIs, acima da grade de temas.
+ */
+@Composable
+private fun LiquidGlassSelector(
+    level: LiquidGlassLevel,
+    onSelect: (LiquidGlassLevel) -> Unit,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "LIQUID GLASS",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                "${level.ordinal} · ${level.label}",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            LiquidGlassLevel.entries.forEach { entry ->
+                val active = entry == level
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (active) accent else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        .border(
+                            width = if (active) 2.dp else 1.dp,
+                            color = if (active) accent else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable { onSelect(entry) }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            entry.ordinal.toString(),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (active) Color.Black else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            entry.label,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 7.sp,
+                            color = if (active) Color.Black.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        // Pré-visualização imediata do nível selecionado.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(accent.copy(alpha = 0.10f + level.tintAlpha * 0.25f))
+                .border(
+                    width = (0.5f + level.borderAlpha * 2.5f).dp,
+                    color = Color.White.copy(alpha = 0.10f + level.borderAlpha),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Text(
+                "Pré-visualização · ${level.label}",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp,
+                color = Color.White.copy(alpha = 0.85f)
+            )
         }
     }
 }
@@ -149,6 +260,7 @@ fun ThemeSelectorScreen(
 private fun ThemeCard(
     theme: AppUiTheme,
     isSelected: Boolean,
+    glassLevel: LiquidGlassLevel = LiquidGlassLevel.MEDIUM,
     onClick: () -> Unit
 ) {
     Surface(
@@ -157,12 +269,18 @@ private fun ThemeCard(
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(
+            alpha = if (glassLevel == LiquidGlassLevel.OFF) 1f else 0.70f + glassLevel.tintAlpha * 0.25f
+        ),
         border = if (isSelected) {
             BorderStroke(2.dp, theme.previewPrimary)
         } else {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-        }
+            BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.35f + glassLevel.borderAlpha)
+            )
+        },
+        shadowElevation = if (glassLevel == LiquidGlassLevel.OFF) 0.dp else glassLevel.shadowElevation / 2
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Box(
@@ -179,6 +297,22 @@ private fun ThemeCard(
             ) {
                 ThemeMiniature(theme)
                 if (isSelected) {
+                    // Selo "ATIVA" persistente: o tema salvo no DataStore fica marcado.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .clip(RoundedCornerShape(50))
+                            .background(theme.previewPrimary)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            "ATIVA",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.Black
+                        )
+                    }
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = "Selecionada",

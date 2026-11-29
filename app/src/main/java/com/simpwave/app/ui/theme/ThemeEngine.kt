@@ -43,7 +43,7 @@ data class ThemeEngineState(
     val selectedTheme: AppUiTheme = AppUiTheme.SIMPMUSIC_FLOW,
     val equalizer: EqualizerState = EqualizerState(),
     val audioFx: AudioFxState = AudioFxState(),
-    val liquidGlassLevel: LiquidGlassLevel = LiquidGlassLevel.HIGH,
+    val liquidGlassLevel: LiquidGlassLevel = LiquidGlassLevel.MEDIUM,
     val likedTrackIds: Set<String> = emptySet(),
     val downloadProgress: Map<String, Float> = emptyMap()
 )

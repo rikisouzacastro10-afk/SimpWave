@@ -1284,7 +1284,8 @@ private fun IpodClickWheel(
                     val cx = size.width / 2f
                     val cy = size.height / 2f
                     val downVec = Offset(down.position.x - cx, down.position.y - cy)
-                    val centerRadius = size.minDimension * 0.5f * 0.36f
+                    // `size` aqui é IntSize (PointerInputScope), que não expõe minDimension.
+                    val centerRadius = minOf(size.width, size.height) * 0.5f * 0.36f
                     if (downVec.getDistance() < centerRadius) {
                         // Centro: deixa o combinedClickable do botão central tratar.
                         return@awaitEachGesture

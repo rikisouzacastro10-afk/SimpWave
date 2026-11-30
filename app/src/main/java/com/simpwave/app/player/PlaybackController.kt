@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.simpwave.app.data.remote.LoginRequiredException
 import com.simpwave.app.data.repository.MusicRepository
 import com.simpwave.app.model.PlaybackState
 import com.simpwave.app.model.RepeatMode
@@ -22,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
@@ -46,12 +48,31 @@ class PlaybackController(
     private var sleepTimerJob: Job? = null
     private var volumeFadeJob: Job? = null
     private var loadWatchdogJob: Job? = null
-    private val retriedTracks = mutableSetOf<String>()
 
     private val trackLookup: MutableMap<String, Track> = mutableMapOf()
 
     init {
         connectController()
+        observeActiveStream()
+    }
+
+    /** Mantém o selo de diagnóstico sincronizado com o stream realmente aberto pelo player. */
+    private fun observeActiveStream() {
+        scope.launch {
+            repository.activeStream.collect { info ->
+                if (info == null) return@collect
+                val currentId = _state.value.currentTrack?.id
+                if (currentId == null || currentId == info.trackId) {
+                    _state.update {
+                        it.copy(
+                            streamClientLabel = info.clientName,
+                            streamBitrateKbps = info.bitrateKbps,
+                            streamMimeLabel = info.codecLabel
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun connectController() {
@@ -83,7 +104,9 @@ class PlaybackController(
                 repository.recordPlayed(track)
             }
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                repository.resetStreamCursor(trackId)
                 fadeVolume(from = 0f, to = 1f, durationMs = crossfadeMs())
+                armLoadWatchdog(trackId)
             }
         }
 
@@ -92,45 +115,58 @@ class PlaybackController(
             val rootCauseMsg = generateSequence<Throwable>(error) { it.cause }
                 .mapNotNull { it.message }
                 .joinToString(" | ")
+                .ifBlank { error.errorCodeName }
             val needsLogin = generateSequence<Throwable>(error) { it.cause }
                 .any { it is LoginRequiredIOException } ||
-                rootCauseMsg.contains("403") ||
                 rootCauseMsg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
-                rootCauseMsg.contains("login", ignoreCase = true)
+                rootCauseMsg.contains("Sign in", ignoreCase = true) ||
+                rootCauseMsg.contains("solicitou login", ignoreCase = true)
 
             val failedTrack = _state.value.currentTrack
 
-            // Fallback automático único: invalida o cache e tenta o próximo cliente InnerTube.
-            if (!needsLogin && failedTrack != null && retriedTracks.add(failedTrack.id)) {
-                _state.update {
-                    it.copy(
-                        isBuffering = true,
-                        isResolvingStream = true,
-                        errorMessage = null
-                    )
-                }
-                scope.launch {
-                    repository.invalidateStreamCache(failedTrack.id)
-                    delay(350L)
-                    controller?.let { player ->
-                        player.prepare()
-                        player.play()
+            // Fallback automático: ANDROID_VR falhou (403/fonte) -> tenta o IOS em cache
+            // com o User-Agent do iOS antes de exibir qualquer erro ao usuário.
+            if (!needsLogin && failedTrack != null) {
+                val fallback = repository.advanceStreamCandidate(failedTrack.id)
+                if (fallback != null) {
+                    _state.update {
+                        it.copy(
+                            isBuffering = true,
+                            isResolvingStream = true,
+                            errorMessage = null,
+                            lastErrorDetail = null,
+                            streamClientLabel = fallback.clientName.ifBlank { "IOS" },
+                            streamBitrateKbps = fallback.bitrateKbps,
+                            streamMimeLabel = fallback.codecLabel
+                        )
                     }
-                    armLoadWatchdog(failedTrack.id)
+                    scope.launch {
+                        delay(250L)
+                        controller?.let { player ->
+                            // Reabre o simpwave://resolve/<id>: o ResolvingDataSource pega
+                            // o próximo candidato (IOS) e aplica o UA do iOS.
+                            player.prepare()
+                            player.playWhenReady = true
+                            player.play()
+                        }
+                        armLoadWatchdog(failedTrack.id)
+                    }
+                    return
                 }
-                return
             }
 
             _state.update {
+                val detail = if (needsLogin) {
+                    "YouTube solicitou login na conta Google para liberar este áudio."
+                } else {
+                    "Falha na reprodução (${error.errorCodeName}): $rootCauseMsg"
+                }
                 it.copy(
                     isBuffering = false,
                     isResolvingStream = false,
                     requiresGoogleLogin = needsLogin,
-                    errorMessage = if (needsLogin) {
-                        "YouTube solicitou login na conta Google para liberar este áudio."
-                    } else {
-                        "Não foi possível carregar o áudio. Toque em tentar novamente."
-                    }
+                    errorMessage = detail,
+                    lastErrorDetail = detail
                 )
             }
         }
@@ -152,7 +188,6 @@ class PlaybackController(
 
         if (player.isPlaying) {
             loadWatchdogJob?.cancel()
-            currentTrack?.let { retriedTracks.remove(it.id) }
         }
 
         _state.update { prev ->
@@ -162,13 +197,18 @@ class PlaybackController(
                 currentIndex = currentIdx,
                 isPlaying = player.isPlaying,
                 isBuffering = player.playbackState == Player.STATE_BUFFERING,
-                isResolvingStream = false,
+                // Só limpa "Resolvendo stream..." quando o áudio realmente começa;
+                // o finally de playTrack e o watchdog garantem que nunca fica preso.
+                isResolvingStream = if (player.isPlaying) false else prev.isResolvingStream,
                 positionMs = player.currentPosition.coerceAtLeast(0L),
                 durationMs = player.duration.takeIf { it > 0 }
                     ?: ((currentTrack?.durationSeconds ?: 0L) * 1000L),
                 shuffleEnabled = player.shuffleModeEnabled,
                 repeatMode = mappedRepeat,
-                requiresGoogleLogin = if (player.isPlaying) false else prev.requiresGoogleLogin
+                requiresGoogleLogin = if (player.isPlaying) false else prev.requiresGoogleLogin,
+                // Áudio voltou a tocar: limpa o selo de erro antigo.
+                errorMessage = if (player.isPlaying) null else prev.errorMessage,
+                lastErrorDetail = if (player.isPlaying) null else prev.lastErrorDetail
             )
         }
     }
@@ -234,10 +274,13 @@ class PlaybackController(
                 (pb.isResolvingStream || pb.isBuffering)
             ) {
                 _state.update {
+                    val message =
+                        "Tempo esgotado ao carregar o áudio. Verifique a conexão e tente novamente."
                     it.copy(
                         isResolvingStream = false,
                         isBuffering = false,
-                        errorMessage = "Tempo esgotado ao carregar o áudio. Verifique a conexão e tente novamente."
+                        errorMessage = message,
+                        lastErrorDetail = message
                     )
                 }
                 runCatching { controller?.pause() }
@@ -269,28 +312,90 @@ class PlaybackController(
         val startIndex = targetQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
 
         targetQueue.forEach { trackLookup[it.id] = it }
-        retriedTracks.remove(track.id)
+        // Nova reprodução do usuário: sempre começa pelo ANDROID_VR.
+        repository.resetStreamCursor(track.id)
         _state.update {
             it.copy(
                 currentTrack = track,
                 queue = targetQueue,
                 currentIndex = startIndex,
+                isPlaying = false,
+                isBuffering = false,
                 isResolvingStream = true,
+                positionMs = 0L,
+                durationMs = track.durationSeconds * 1000L,
                 requiresGoogleLogin = false,
-                errorMessage = null
+                streamClientLabel = null,
+                streamBitrateKbps = 0,
+                streamMimeLabel = "",
+                errorMessage = null,
+                lastErrorDetail = null
             )
         }
         armLoadWatchdog(track.id)
 
-        // scope usa Dispatchers.Main.immediate: setMediaItems/prepare/play rodam na Main thread.
+        // scope usa Dispatchers.Main.immediate: resolução suspende em IO, mas
+        // setMediaItem/prepare/playWhenReady/play sempre executam na Main thread.
         scope.launch {
             try {
-                val player = ensureController() ?: return@launch
+                // Faixas baixadas tocam direto do arquivo local; não há stream a resolver.
+                val localFile = track.localFilePath?.let(::File)?.takeIf { it.exists() }
+                if (localFile == null) {
+                    val stream = repository.prepareStreamCandidates(track).getOrElse { err ->
+                        loadWatchdogJob?.cancel()
+                        val needsLogin = err is LoginRequiredException
+                        val message = err.message
+                            ?: "Não foi possível resolver o áudio desta faixa."
+                        _state.update {
+                            it.copy(
+                                isResolvingStream = false,
+                                isBuffering = false,
+                                requiresGoogleLogin = needsLogin,
+                                errorMessage = message,
+                                lastErrorDetail = message
+                            )
+                        }
+                        return@launch
+                    }
+
+                    _state.update {
+                        it.copy(
+                            streamClientLabel = stream.clientName.ifBlank { "STREAM" },
+                            streamBitrateKbps = stream.bitrateKbps,
+                            streamMimeLabel = stream.codecLabel
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            streamClientLabel = "OFFLINE",
+                            streamBitrateKbps = 0,
+                            streamMimeLabel = "arquivo local"
+                        )
+                    }
+                }
+
+                val player = ensureController() ?: run {
+                    loadWatchdogJob?.cancel()
+                    _state.update {
+                        it.copy(
+                            isResolvingStream = false,
+                            errorMessage = "Serviço de reprodução indisponível.",
+                            lastErrorDetail = "Serviço de reprodução indisponível."
+                        )
+                    }
+                    return@launch
+                }
+
                 val items = targetQueue.map { it.toMediaItem() }
+                // O MediaItem carrega simpwave://resolve/<id>; o User-Agent exato do
+                // cliente que gerou a URL é aplicado por item no ResolvingDataSource.
                 player.setMediaItems(items, startIndex, 0L)
                 player.volume = 1f
                 player.prepare()
+                player.playWhenReady = true
                 player.play()
+                armLoadWatchdog(track.id)
                 repository.recordPlayed(track)
 
                 if (targetQueue.size == 1) {
@@ -310,8 +415,7 @@ class PlaybackController(
     fun retryCurrentTrack() {
         val current = _state.value.currentTrack ?: return
         val queue = _state.value.queue.ifEmpty { listOf(current) }
-        retriedTracks.remove(current.id)
-        scope.launch { repository.invalidateStreamCache(current.id) }
+        repository.invalidateStreamCache(current.id)
         playTrack(current, queue)
     }
 
@@ -341,14 +445,15 @@ class PlaybackController(
     }
 
     fun skipToQueueIndex(index: Int) {
-        controller?.let { player ->
-            if (index in 0 until player.mediaItemCount) {
-                transitionWithCrossfade {
-                    player.seekToDefaultPosition(index)
-                    player.play()
-                }
-                _state.value.currentTrack?.let { armLoadWatchdog(it.id) }
+        val player = controller ?: return
+        if (index in 0 until player.mediaItemCount) {
+            val targetId = player.getMediaItemAt(index).mediaId
+            repository.resetStreamCursor(targetId)
+            transitionWithCrossfade {
+                player.seekToDefaultPosition(index)
+                player.play()
             }
+            armLoadWatchdog(targetId)
         }
     }
 
@@ -374,28 +479,40 @@ class PlaybackController(
     }
 
     fun skipToNext() {
-        controller?.let { player ->
-            if (player.hasNextMediaItem()) {
-                transitionWithCrossfade {
-                    player.seekToNextMediaItem()
-                    player.play()
-                }
-                _state.value.queue.getOrNull(_state.value.currentIndex + 1)?.let { armLoadWatchdog(it.id) }
+        val player = controller ?: return
+        if (player.hasNextMediaItem()) {
+            val targetIndex = player.nextMediaItemIndex
+            val targetId = if (targetIndex in 0 until player.mediaItemCount) {
+                player.getMediaItemAt(targetIndex).mediaId
+            } else {
+                null
             }
+            targetId?.let { repository.resetStreamCursor(it) }
+            transitionWithCrossfade {
+                player.seekToNextMediaItem()
+                player.play()
+            }
+            targetId?.let { armLoadWatchdog(it) }
         }
     }
 
     fun skipToPrevious() {
-        controller?.let { player ->
-            if (player.currentPosition > 3_500L || !player.hasPreviousMediaItem()) {
-                player.seekTo(0L)
+        val player = controller ?: return
+        if (player.currentPosition > 3_500L || !player.hasPreviousMediaItem()) {
+            player.seekTo(0L)
+        } else {
+            val targetIndex = player.previousMediaItemIndex
+            val targetId = if (targetIndex in 0 until player.mediaItemCount) {
+                player.getMediaItemAt(targetIndex).mediaId
             } else {
-                transitionWithCrossfade {
-                    player.seekToPreviousMediaItem()
-                    player.play()
-                }
-                _state.value.queue.getOrNull(_state.value.currentIndex - 1)?.let { armLoadWatchdog(it.id) }
+                null
             }
+            targetId?.let { repository.resetStreamCursor(it) }
+            transitionWithCrossfade {
+                player.seekToPreviousMediaItem()
+                player.play()
+            }
+            targetId?.let { armLoadWatchdog(it) }
         }
     }
 

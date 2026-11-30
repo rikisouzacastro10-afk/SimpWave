@@ -35,9 +35,14 @@ import java.io.IOException
 class LoginRequiredIOException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
- * Background Media3 MediaSessionService using DefaultHttpDataSource.Factory with
- * allowCrossProtocolRedirects = true, matching User-Agent and Google session Cookie
- * to prevent HTTP 403 on googlevideo.com streams.
+ * Background Media3 MediaSessionService.
+ *
+ * - Publica notificação de mídia em primeiro plano (MediaSessionService + mediaPlayback)
+ *   com metadados/controles da tela de bloqueio herdados do MediaItem (título, artista, capa).
+ * - `setWakeMode(C.WAKE_MODE_NETWORK)` mantém WakeLock + WifiLock enquanto o áudio toca,
+ *   evitando cortes quando a tela é apagada/bloqueada.
+ * - DefaultHttpDataSource com allowCrossProtocolRedirects e User-Agent por item para não
+ *   tomar HTTP 403 em googlevideo.com.
  */
 @OptIn(UnstableApi::class)
 class SimpWavePlaybackService : MediaSessionService() {
@@ -59,8 +64,12 @@ class SimpWavePlaybackService : MediaSessionService() {
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
             // ORDEM DE FALLBACK: ANDROID_VR (1º) -> IOS (2º). O User-Agent exato
-            // da tentativa vem em stream.userAgent e substitui este default.
-            .setUserAgent("com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip")
+            // da tentativa vem em stream.userAgent (ResolvingDataSource) e SEMPRE
+            // sobrescreve este default, pois googlevideo.com valida a assinatura.
+            .setUserAgent(
+                "com.google.android.apps.youtube.vr.oculus/1.60.19 " +
+                    "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+            )
 
         val upstreamFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
 
@@ -110,6 +119,7 @@ class SimpWavePlaybackService : MediaSessionService() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            // WAKE_MODE_NETWORK = WakeLock de CPU + WifiLock durante a reprodução.
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 

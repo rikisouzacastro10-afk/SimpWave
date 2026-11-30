@@ -195,57 +195,71 @@ object InnerTubeParser {
     }
 
     /**
-     * Seleciona audio/mp4 (AAC) ou audio/webm (Opus) de MAIOR bitrate.
-     * Exige `url` direta e não nula (ANDROID_VR / IOS); formatos que só trazem
-     * `signatureCipher`/`cipher` são descartados — o download deles exigiria
-     * descrambling e é a causa de streams presos em "Carregando áudio...".
+     * Metadados do melhor stream de áudio escolhido (usado no diagnóstico do player).
+     */
+    data class AudioStreamCandidate(
+        val url: String,
+        val mimeType: String,
+        val bitrate: Long,
+        val itag: Int?
+    ) {
+        val codecLabel: String
+            get() = when {
+                mimeType.startsWith("audio/mp4", ignoreCase = true) -> "m4a"
+                mimeType.startsWith("audio/webm", ignoreCase = true) -> "opus"
+                else -> mimeType.substringAfter('/', "audio").substringBefore(';').trim()
+            }
+    }
+
+    /**
+     * Seleciona o stream `audio/mp4` (m4a) ou `audio/webm` (opus) de MAIOR bitrate que
+     * possua `url` direta. Formatos com `signatureCipher`/`cipher` são descartados: exigiriam
+     * descrambling e são a causa de streams presos em "Carregando áudio...".
+     */
+    fun selectBestAudioCandidate(playerRoot: JsonObject): AudioStreamCandidate? =
+        audioCandidates(playerRoot).maxWithOrNull(AUDIO_BITRATE_ORDER)
+
+    /**
+     * Compatibilidade com o seletor antigo: respeita o teto de bitrate do usuário
+     * (menor que o teto quando possível, maior disponível caso contrário).
      */
     fun selectBestAudioStream(playerRoot: JsonObject, quality: AudioQuality): String? {
-        val streamingData = playerRoot.obj("streamingData") ?: return null
-        val adaptiveFormats = streamingData.arr("adaptiveFormats")
+        val all = audioCandidates(playerRoot)
+        if (all.isEmpty()) return null
+        val cap = quality.maxBitrateKbps * 1000L
+        val underCap = all.filter { it.bitrate in 1..cap }
+        val pool = if (underCap.isNotEmpty()) underCap else all
+        return pool.maxWithOrNull(AUDIO_BITRATE_ORDER)?.url
+    }
+
+    private fun audioCandidates(playerRoot: JsonObject): List<AudioStreamCandidate> {
+        val streamingData = playerRoot.obj("streamingData") ?: return emptyList()
+        val adaptive = streamingData.arr("adaptiveFormats")
+            ?.mapNotNull { it.asObj() }
+            .orEmpty()
+        val muxed = streamingData.arr("formats")
             ?.mapNotNull { it.asObj() }
             .orEmpty()
 
-        data class AudioCandidate(val url: String, val bitrate: Long, val isMp4: Boolean)
-
-        val audioFormats = adaptiveFormats.mapNotNull { fmt ->
-            val mime = fmt.str("mimeType").orEmpty().lowercase()
-            val isSupported = mime.startsWith("audio/mp4") || mime.startsWith("audio/webm")
+        return (adaptive + muxed).mapNotNull { fmt ->
+            val mime = fmt.str("mimeType").orEmpty()
+            val lower = mime.lowercase()
+            val isSupported = lower.startsWith("audio/mp4") || lower.startsWith("audio/webm")
             if (!isSupported) return@mapNotNull null
-            val url = resolveFormatUrl(fmt) ?: return@mapNotNull null
-            AudioCandidate(
-                url = url,
+            // Somente URL direta: cipher/signatureCipher não toca sem descrambling.
+            if (fmt.str("signatureCipher") != null || fmt.str("cipher") != null) return@mapNotNull null
+            val url = fmt.str("url")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            AudioStreamCandidate(
+                url = unescapeUrl(url),
+                mimeType = mime,
                 bitrate = fmt.lng("bitrate") ?: 0L,
-                isMp4 = mime.startsWith("audio/mp4")
+                itag = fmt["itag"]?.jsonPrimitive?.intOrNull
             )
         }
-
-        if (audioFormats.isNotEmpty()) {
-            val targetBps = quality.maxBitrateKbps * 1000L
-            val underCap = audioFormats.filter { it.bitrate <= targetBps }
-            // Maior bitrate sob o limite escolhido; se nada couber, o maior disponível.
-            val pool = if (underCap.isNotEmpty()) underCap else audioFormats
-            val chosen = pool.maxWithOrNull(
-                compareBy<AudioCandidate> { it.bitrate }.thenBy { if (it.isMp4) 1 else 0 }
-            )
-            chosen?.url?.let { return it }
-        }
-
-        // Fallback: formatos muxed com url direta (contêm áudio e vídeo)
-        val muxed = streamingData.arr("formats")
-            ?.mapNotNull { it.asObj() }
-            ?.mapNotNull { fmt ->
-                resolveFormatUrl(fmt)?.let { it to (fmt.lng("bitrate") ?: 0L) }
-            }
-            ?.maxByOrNull { it.second }
-        return muxed?.first
     }
 
-    private fun resolveFormatUrl(format: JsonObject): String? {
-        // Somente URLs diretas: formatos com APENAS signatureCipher são ignorados.
-        val url = format.str("url")?.takeIf { it.isNotBlank() } ?: return null
-        return unescapeUrl(url)
-    }
+    private val AUDIO_BITRATE_ORDER = compareBy<AudioStreamCandidate> { it.bitrate }
+        .thenBy { if (it.mimeType.startsWith("audio/mp4", ignoreCase = true)) 1 else 0 }
 
     private fun unescapeUrl(url: String): String =
         url.replace("&amp;", "&").replace("\\u0026", "&")

@@ -47,5 +47,11 @@ data class PlaybackState(
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val sleepTimerRemainingMs: Long? = null,
     val requiresGoogleLogin: Boolean = false,
-    val errorMessage: String? = null
+    /** Cliente InnerTube que gerou a URL em uso (ANDROID_VR, IOS, PIPED...). */
+    val streamClientLabel: String? = null,
+    val streamBitrateKbps: Int = 0,
+    val streamMimeLabel: String = "",
+    val errorMessage: String? = null,
+    /** Último erro detalhado (HTTP/ExoPlayer) que permanece visível no selo do player. */
+    val lastErrorDetail: String? = null
 )

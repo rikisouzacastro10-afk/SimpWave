@@ -21,7 +21,9 @@ import com.simpwave.app.model.SearchFilter
 import com.simpwave.app.model.SearchResults
 import com.simpwave.app.model.Track
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import java.io.File
 import java.util.UUID
@@ -40,9 +42,27 @@ class MusicRepository(
     private val downloadManager: OfflineDownloadManager,
     private val settingsStore: SettingsStore
 ) {
-    private data class CachedStream(val stream: ResolvedStream, val expiresAtMs: Long)
+    /**
+     * Snapshot do stream que o ExoPlayer está realmente usando. Alimenta o selo de
+     * diagnóstico do NowPlayingScreen ("Tocando via ANDROID_VR • 128kbps m4a").
+     */
+    data class ActiveStreamInfo(
+        val trackId: String,
+        val clientName: String,
+        val bitrateKbps: Int,
+        val codecLabel: String
+    )
 
-    private val streamCache = ConcurrentHashMap<String, CachedStream>()
+    private data class CachedCandidates(
+        val candidates: List<ResolvedStream>,
+        val expiresAtMs: Long
+    )
+
+    private val streamCandidates = ConcurrentHashMap<String, CachedCandidates>()
+    private val candidateCursor = ConcurrentHashMap<String, Int>()
+
+    private val _activeStream = MutableStateFlow<ActiveStreamInfo?>(null)
+    val activeStream: StateFlow<ActiveStreamInfo?> = _activeStream.asStateFlow()
 
     val downloadProgress: StateFlow<Map<String, Float>> = downloadManager.progress
 
@@ -132,37 +152,92 @@ class MusicRepository(
         return innerTube.fetchUpNext(videoId).getOrDefault(emptyList())
     }
 
+    /**
+     * Resolve o stream atual da faixa honrando o cursor de fallback.
+     *
+     * A lista de candidatos é resolvida UMA vez (ANDROID_VR primeiro, IOS como fallback) e
+     * fica em cache. `advanceStreamCandidate()` move o cursor para o IOS quando o ExoPlayer
+     * recebe HTTP 403/falha de fonte, sem refazer a cascata inteira.
+     */
     suspend fun resolvePlayableStream(track: Track): Result<ResolvedStream> {
-        track.streamUrl?.takeIf { it.isNotBlank() }?.let {
-            return Result.success(
-                ResolvedStream(
-                    url = it,
-                    userAgent = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/132.0.0.0 Mobile Safari/537.36"
-                )
+        track.streamUrl?.takeIf { it.isNotBlank() }?.let { directUrl ->
+            val direct = ResolvedStream(
+                url = directUrl,
+                userAgent = DIRECT_USER_AGENT,
+                clientName = "DIRECT",
+                codecLabel = "stream"
             )
+            publishActiveStream(track.id, direct)
+            return Result.success(direct)
         }
 
         val now = System.currentTimeMillis()
-        streamCache[track.id]?.let { cached ->
-            if (cached.expiresAtMs > now) {
-                return Result.success(cached.stream)
+        val cached = streamCandidates[track.id]?.takeIf { it.expiresAtMs > now }
+        val candidates = cached?.candidates ?: run {
+            val quality = settingsStore.settings.value.audioQuality
+            val resolved = streamAndSearch.resolveAudioStreamCandidates(track.id, quality)
+            val list = resolved.getOrElse { return Result.failure(it) }
+                .filter { it.url.isNotBlank() }
+            if (list.isEmpty()) {
+                return Result.failure(
+                    IllegalStateException("Nenhum stream de áudio com URL direta para ${track.id}.")
+                )
             }
-        }
-
-        val quality = settingsStore.settings.value.audioQuality
-        val resolved = streamAndSearch.resolveAudioStream(track.id, quality)
-        resolved.onSuccess { stream ->
-            streamCache[track.id] = CachedStream(
-                stream = stream,
+            streamCandidates[track.id] = CachedCandidates(
+                candidates = list,
                 expiresAtMs = now + STREAM_CACHE_TTL_MS
             )
+            candidateCursor.putIfAbsent(track.id, 0)
+            list
         }
-        return resolved
+
+        val index = (candidateCursor[track.id] ?: 0).coerceIn(0, candidates.lastIndex)
+        val chosen = candidates[index]
+        publishActiveStream(track.id, chosen)
+        return Result.success(chosen)
     }
 
-    /** Remove a URL expirada/403 para forçar uma nova cascata de clientes InnerTube. */
+    /**
+     * Pré-resolve o stream (ANDROID_VR) e deixa o IOS em cache, permitindo que o player
+     * faça `setMediaItem/prepare/play` imediatamente com o User-Agent correto.
+     */
+    suspend fun prepareStreamCandidates(track: Track): Result<ResolvedStream> =
+        resolvePlayableStream(track)
+
+    /** Volta ao primeiro cliente (ANDROID_VR) em uma nova reprodução/retry do usuário. */
+    fun resetStreamCursor(trackId: String) {
+        candidateCursor[trackId] = 0
+    }
+
+    /**
+     * Avança para o próximo cliente em cache (normalmente IOS) após falha do ANDROID_VR.
+     * Retorna o novo stream ou `null` quando não há mais candidatos.
+     */
+    fun advanceStreamCandidate(trackId: String): ResolvedStream? {
+        val list = streamCandidates[trackId]?.candidates ?: return null
+        val next = (candidateCursor[trackId] ?: 0) + 1
+        if (next > list.lastIndex) return null
+        candidateCursor[trackId] = next
+        val chosen = list[next]
+        publishActiveStream(trackId, chosen)
+        return chosen
+    }
+
+    private fun publishActiveStream(trackId: String, stream: ResolvedStream) {
+        _activeStream.value = ActiveStreamInfo(
+            trackId = trackId,
+            clientName = stream.clientName.ifBlank { "STREAM" },
+            bitrateKbps = stream.bitrateKbps,
+            codecLabel = stream.codecLabel.ifBlank {
+                stream.mimeType.ifBlank { "audio" }
+            }
+        )
+    }
+
+    /** Remove URL/cursor expirados para forçar uma nova cascata de clientes InnerTube. */
     fun invalidateStreamCache(trackId: String) {
-        streamCache.remove(trackId)
+        streamCandidates.remove(trackId)
+        candidateCursor.remove(trackId)
     }
 
     suspend fun downloadTrackForOffline(track: Track): Result<String> {
@@ -280,5 +355,7 @@ class MusicRepository(
 
     private companion object {
         const val STREAM_CACHE_TTL_MS = 45 * 60 * 1000L
+        const val DIRECT_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36"
     }
 }

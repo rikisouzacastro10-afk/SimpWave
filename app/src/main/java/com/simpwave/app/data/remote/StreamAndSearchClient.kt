@@ -104,41 +104,72 @@ class StreamAndSearchClient(
         )
     }
 
-    suspend fun resolveAudioStream(videoId: String, quality: AudioQuality): Result<ResolvedStream> =
-        withContext(Dispatchers.IO) {
-            // 1. Direct InnerTube player (fastest, supports Google login, returns matching User-Agent)
-            val directInnerTube = innerTubeClient.resolveStreamUrl(videoId, quality)
-            if (directInnerTube.isSuccess) {
-                return@withContext directInnerTube
-            }
+    /**
+     * Retorna uma lista ORDENADA de candidatos tocáveis:
+     * ANDROID_VR -> IOS (InnerTube, sem Cookie/Auth) e, se ambos falharem, Piped/Invidious.
+     * O primeiro item deve ser tocado e os demais servem de fallback automático.
+     */
+    suspend fun resolveAudioStreamCandidates(
+        videoId: String,
+        quality: AudioQuality
+    ): Result<List<ResolvedStream>> = withContext(Dispatchers.IO) {
+        // 1. Direct InnerTube player (fastest, no web session, correct per-client User-Agent)
+        val directInnerTube = innerTubeClient.resolveStreamCandidates(videoId, quality)
+        val innerTubeCandidates = directInnerTube.getOrNull().orEmpty()
+        if (innerTubeCandidates.isNotEmpty()) {
+            return@withContext Result.success(innerTubeCandidates)
+        }
 
-            // 2. Piped instances fallback
-            for (instance in PIPED_INSTANCES) {
-                val resolved = runCatching {
-                    val response = pipedApi.getStreams("$instance/streams/$videoId")
-                    selectPipedAudioStream(response.audioStreams, quality)
-                }.getOrNull()
-                if (!resolved.isNullOrBlank()) {
-                    return@withContext Result.success(
-                        ResolvedStream(url = resolved, userAgent = DEFAULT_MOBILE_UA)
-                    )
-                }
-            }
+        val fallbackCandidates = mutableListOf<ResolvedStream>()
 
-            // 3. Invidious instances fallback
+        // 2. Piped instances fallback
+        for (instance in PIPED_INSTANCES) {
+            val resolved = runCatching {
+                val response = pipedApi.getStreams("$instance/streams/$videoId")
+                selectPipedAudioStream(response.audioStreams, quality)
+            }.getOrNull()
+            if (!resolved.isNullOrBlank()) {
+                fallbackCandidates += ResolvedStream(
+                    url = resolved,
+                    userAgent = DEFAULT_MOBILE_UA,
+                    clientName = "PIPED",
+                    codecLabel = "stream"
+                )
+                break
+            }
+        }
+
+        // 3. Invidious instances fallback
+        if (fallbackCandidates.isEmpty()) {
             for (instance in INVIDIOUS_INSTANCES) {
                 val resolved = runCatching {
                     val response = invidiousApi.getVideo("$instance/api/v1/videos/$videoId")
                     selectInvidiousAudioStream(response.adaptiveFormats, quality)
                 }.getOrNull()
                 if (!resolved.isNullOrBlank()) {
-                    return@withContext Result.success(
-                        ResolvedStream(url = resolved, userAgent = DEFAULT_MOBILE_UA)
+                    fallbackCandidates += ResolvedStream(
+                        url = resolved,
+                        userAgent = DEFAULT_MOBILE_UA,
+                        clientName = "INVIDIOUS",
+                        codecLabel = "stream"
                     )
+                    break
                 }
             }
+        }
 
+        if (fallbackCandidates.isNotEmpty()) {
+            Result.success(fallbackCandidates)
+        } else {
+            // Preserva a mensagem exata do InnerTube (HTTP/status) para o diagnóstico.
             directInnerTube
+        }
+    }
+
+    /** Compatibilidade: primeiro candidato da lista ordenada. */
+    suspend fun resolveAudioStream(videoId: String, quality: AudioQuality): Result<ResolvedStream> =
+        resolveAudioStreamCandidates(videoId, quality).mapCatching { candidates ->
+            candidates.firstOrNull() ?: error("Nenhum stream de áudio disponível para $videoId.")
         }
 
     private suspend fun searchViaYouTubeDataApi(query: String, apiKey: String): List<Track> {
